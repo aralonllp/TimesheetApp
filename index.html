@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<!-- BUILD MARKER: NB-159 (A load or sign-in with no answer after 8s sends a second copy and takes whichever answers first) -->
+<!-- BUILD MARKER: NB-160 (Queued saves only send from the sign-in that made them; ones the server refuses can be reviewed) -->
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Timesheet App</title>
@@ -525,6 +525,7 @@ label.sched-with-check { display: inline-flex; align-items: center; gap: 8px; ma
 .app.worker-wide { max-width: 1200px; }
 .app.office-wide { max-width: 1800px; }
 .app.comms-wide, .app.comms-wide.worker-wide, .app.comms-wide.office-wide { max-width: 1500px; }
+.sync-status[onclick] { cursor: pointer; }
 .sync-status { font-size: 12px; color: var(--color-text-secondary); display: flex; align-items: center; gap: 6px; margin-top: 8px; }
 .sync-dot { width: 8px; height: 8px; border-radius: 50%; background: #ccc; display: inline-block; }
 .sync-dot.synced { background: #1a7a4a; }
@@ -708,7 +709,7 @@ label.sched-with-check { display: inline-flex; align-items: center; gap: 8px; ma
           <p class="text-muted" id="worker-subtitle">Log time against a job</p>
         </div>
         <div style="display:flex;align-items:center;gap:10px;">
-          <div class="sync-status">
+          <div class="sync-status" onclick="openQueueReview()">
             <span class="sync-dot" id="worker-sync-dot"></span>
             <span id="worker-sync-text">—</span>
           </div>
@@ -831,7 +832,7 @@ label.sched-with-check { display: inline-flex; align-items: center; gap: 8px; ma
           <p class="text-muted" id="comms-office-subtitle">Comms</p>
         </div>
         <div style="display:flex;align-items:center;gap:10px;">
-          <div class="sync-status">
+          <div class="sync-status" onclick="openQueueReview()">
             <span class="sync-dot" id="comms-sync-dot"></span>
             <span id="comms-sync-text">—</span>
           </div>
@@ -844,7 +845,7 @@ label.sched-with-check { display: inline-flex; align-items: center; gap: 8px; ma
         </div>
         <div style="display:flex;align-items:center;gap:10px;">
           <span class="text-muted" style="font-size:13px;">Logged in as <strong id="office-user-display"></strong><span id="office-pw-link"> · <button type="button" class="hold-raise" style="margin:0;font-size:13px;" onclick="openPasswordChange(false)">Change password</button></span></span>
-          <div class="sync-status">
+          <div class="sync-status" onclick="openQueueReview()">
             <span class="sync-dot" id="office-sync-dot"></span>
             <span id="office-sync-text">—</span>
           </div>
@@ -2163,18 +2164,81 @@ function queuedItemWorker(q) {
   const w = (p.entry && p.entry.worker) || (p.request && p.request.worker) || (p.submission && p.submission.worker) || p.worker || '';
   return String(w).trim().replace(/\s+/g, ' ');
 }
-function myQueuedItems() {
-  if (!currentWorker || currentOfficeUser) return syncQueue;
-  return syncQueue.filter(q => { const w = queuedItemWorker(q); return !w || w === currentWorker; });
+// Each queued save is stamped with the sign-in that made it ('office' or the worker's name)
+// and is only ever sent from that same sign-in, so it can't go out under someone else's name.
+function queueOwner() { return currentOfficeUser ? 'office' : (currentWorker || ''); }
+function queueItemMine(q) {
+  if (!currentWorker && !currentOfficeUser) return false;
+  if (q.by) return q.by === queueOwner();
+  if (currentOfficeUser) return true;
+  const w = queuedItemWorker(q);
+  return !w || w === currentWorker;
+}
+function myQueuedItems() { return syncQueue.filter(queueItemMine); }
+function myWaitingItems() { return myQueuedItems().filter(q => !q.failed); }
+function myRefusedItems() { return myQueuedItems().filter(q => q.failed); }
+// A firm "no" from the server (not a lost connection, a slow Google or a busy sheet) won't change by retrying
+function isRefusal(e) {
+  if (!e || e.busy || e.lostRead || e.authError || e.restarted) return false;
+  return !!e.message && !/^HTTP \d|Bad response|Failed to fetch|NetworkError|network|took too long|busy|try again|offline/i.test(e.message);
+}
+function describeQueued(q) {
+  const p = q.payload || {}, e = p.entry || p.request || {};
+  const bits = [e.date ? fmtUKDate(normaliseDate(e.date)) : '', e.jobId || '', e.hours != null && e.hours !== '' ? fmtHrs(parseFloat(e.hours) || 0) + 'h' : '', e.worker || ''].filter(Boolean).join(' · ');
+  const what = { addEntry: 'New time entry', updateEntry: 'Change to a time entry', deleteEntry: 'Delete a time entry', saveOvertimeRequest: 'Overtime request', deleteOTRequest: 'Delete an overtime request', saveWeekSubmission: 'Week submission' }[q.action] || q.action;
+  if (!bits && p.id) { const old = entries.find(x => String(x.id) === String(p.id)); if (old) return what + ' — ' + [fmtUKDate(normaliseDate(old.date)), old.jobId, fmtHrs(parseFloat(old.hours) || 0) + 'h'].join(' · '); }
+  return what + (bits ? ' — ' + bits : '');
+}
+function openQueueReview() {
+  const mine = myQueuedItems();
+  if (!mine.length) return;
+  document.getElementById('queue-list').innerHTML = mine.map(q => `
+    <div style="border:0.5px solid var(--color-border-tertiary);border-radius:8px;padding:10px 12px;margin-bottom:8px;">
+      <div style="font-size:13px;font-weight:500;">${escWO(describeQueued(q))}</div>
+      <div style="font-size:12px;margin-top:3px;color:${q.failed ? 'var(--color-text-danger, #b42318)' : 'var(--color-text-secondary)'};">${q.failed ? 'Not accepted: ' + escWO(q.failed) : 'Waiting to send'}</div>
+      <div style="display:flex;gap:6px;justify-content:flex-end;margin-top:8px;">
+        <button class="btn btn-sm" onclick="retryQueued(${q._qid})">${q.failed ? 'Try again' : 'Send now'}</button>
+        <button class="btn btn-sm" onclick="discardQueued(${q._qid})">Discard</button>
+      </div>
+    </div>`).join('');
+  document.getElementById('queue-modal').style.display = 'flex';
+}
+function closeQueueReview() { document.getElementById('queue-modal').style.display = 'none'; }
+async function retryQueued(qid) {
+  const q = syncQueue.find(x => x._qid === qid);
+  if (!q) return;
+  delete q.failed; delete q.failedAt;
+  saveQueue();
+  await flushQueue();
+  if (myQueuedItems().length) openQueueReview(); else closeQueueReview();
+}
+function discardQueued(qid) {
+  const q = syncQueue.find(x => x._qid === qid);
+  if (!q || !confirm('Discard this save?\n\n' + describeQueued(q) + '\n\nIt will not be sent. Anything it was going to change stays as it is on the server.')) return;
+  syncQueue = syncQueue.filter(x => x._qid !== qid);
+  saveQueue();
+  if (q.action === 'addEntry' && q.payload && q.payload.entry) entries = entries.filter(e => String(e.id) !== String(q.payload.entry.id));
+  if (currentWorker) { renderEntriesByDate(); pollJobs(); } else if (currentOfficeUser) refreshOffice();
+  showQueueStatus('All entries synced');
+  if (myQueuedItems().length) openQueueReview(); else closeQueueReview();
+}
+function saveQueue() { try { localStorage.setItem('syncQueue', JSON.stringify(syncQueue)); } catch (e) {} }
+function showQueueStatus(okText) {
+  const scope = currentOfficeUser ? 'office' : 'worker';
+  const waiting = myWaitingItems().length, refused = myRefusedItems().length;
+  if (refused) setSyncStatus(scope, 'error', refused + (refused === 1 ? ' save' : ' saves') + ' not accepted — tap to review');
+  else if (waiting) setSyncStatus(scope, 'pending', waiting + ' entries pending sync');
+  else if (okText) setSyncStatus(scope, 'synced', okText);
+  return waiting + refused;
 }
 async function flushQueue() {
   if (!syncQueue.length || !SCRIPT_URL || !navigator.onLine) return;
-  const toSync = myQueuedItems().slice();
+  const toSync = myWaitingItems().slice();
   for (const item of toSync) {
     try {
       await api(item.action, item.payload);
       syncQueue = syncQueue.filter(q => q._qid !== item._qid);
-      localStorage.setItem('syncQueue', JSON.stringify(syncQueue));
+      saveQueue();
     } catch (e) {
       // A delete action failing because the thing is already gone means the
       // desired end state is already achieved — treat as done, not a retry.
@@ -2182,37 +2246,36 @@ async function flushQueue() {
       const isNotFoundError = /not found/i.test(e.message || '');
       if (isDeleteAction && isNotFoundError) {
         syncQueue = syncQueue.filter(q => q._qid !== item._qid);
-        localStorage.setItem('syncQueue', JSON.stringify(syncQueue));
+        saveQueue();
         continue;
       }
-      // Otherwise leave it queued and try the rest — don't let one bad
-      // item block everything behind it.
+      // A refusal is kept for review instead of being retried every minute forever;
+      // anything else stays queued and the rest carry on.
+      if (isRefusal(e)) { item.failed = e.message; item.failedAt = Date.now(); saveQueue(); }
       continue;
     }
   }
-  const left = myQueuedItems().length;
-  if (left) {
-    setSyncStatus('worker', 'pending', left + ' entries pending sync');
-  } else {
-    setSyncStatus('worker', 'synced', 'All entries synced');
-  }
-  renderEntriesByDate();
+  showQueueStatus('All entries synced');
+  if (currentWorker) renderEntriesByDate();
 }
 
 function queueOrSend(action, payload) {
   if (previewWorker) { alert("This is a read-only view of " + previewWorker + "'s screen — nothing can be saved here."); return Promise.resolve({ synced: false, blocked: true }); }
   return new Promise(async (resolve) => {
+    let sendErr = null;
     if (SCRIPT_URL && navigator.onLine) {
       try {
         const result = await api(action, payload);
         resolve({ synced: true, result });
         return;
-      } catch (e) { /* fall through to queue */ }
+      } catch (e) { sendErr = e; /* fall through to queue */ }
     }
-    const item = { action, payload, _qid: Date.now() + Math.random() };
+    const item = { action, payload, _qid: Date.now() + Math.random(), by: queueOwner() };
+    if (sendErr && isRefusal(sendErr)) { item.failed = sendErr.message; item.failedAt = Date.now(); }
     syncQueue.push(item);
-    localStorage.setItem('syncQueue', JSON.stringify(syncQueue));
-    resolve({ synced: false });
+    saveQueue();
+    if (item.failed) showQueueStatus();
+    resolve({ synced: false, refused: item.failed || '' });
   });
 }
 
@@ -2461,7 +2524,7 @@ function finishWorkerLogin(name) {
     setSyncStatus('worker', 'pending', 'Loading...');
     setWorkerLoadBanner('loading', 'Loading your jobs...');
   } else {
-    setSyncStatus('worker', myQueuedItems().length ? 'pending' : 'synced', myQueuedItems().length ? myQueuedItems().length + ' entries pending sync' : 'Synced');
+    showQueueStatus('Synced');
   }
     if (pollTimer) clearInterval(pollTimer);
   	pollTimer = setInterval(pollJobs, POLL_INTERVAL_MS);
@@ -2569,12 +2632,7 @@ async function pollJobs(preloaded) {
     if (previewWorker) { setSyncStatus('worker', 'synced', 'Read-only view'); return; }
     saveWorkerCache();
     await flushQueue();
-    const mineQueued = myQueuedItems().length;
-    if (mineQueued) {
-      setSyncStatus('worker', 'pending', mineQueued + ' entries pending sync');
-    } else {
-      setSyncStatus('worker', 'synced', 'Updated ' + new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }));
-    }
+    showQueueStatus('Updated ' + new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }));
   } catch (e) {
     if (slowNote) clearTimeout(slowNote);
     if (mySession !== workerSession || (e && e.restarted)) return;
@@ -2856,7 +2914,7 @@ async function confirmOvertime() {
       setSyncStatus('worker', 'synced', 'Overtime request submitted');
     } else {
       showToast('toast-error');
-      setSyncStatus('worker', 'pending', myQueuedItems().length + ' entries pending sync');
+      showQueueStatus();
     }
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = 'Submit overtime request'; }
@@ -2926,7 +2984,7 @@ async function submitEntry() {
       setSyncStatus('worker', 'synced', 'Synced');
     } else {
       showToast('toast-error');
-      setSyncStatus('worker', 'pending', myQueuedItems().length + ' entries pending sync');
+      showQueueStatus();
     }
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = 'Save entry'; }
@@ -9978,5 +10036,13 @@ async function reviewWeek(id, status, btn) {
 }
 
 </script>
+<div id="queue-modal" class="sched-modal" style="display:none;" onmousedown="if(event.target===this)closeQueueReview()">
+  <div class="card sched-modal-box">
+    <p class="section-heading">Saves waiting on this device</p>
+    <p class="text-muted" style="font-size:12px;margin-top:2px;">Waiting ones send by themselves once there is signal. Ones the server did not accept will not go through by retrying — check the reason, then try again or discard.</p>
+    <div id="queue-list" style="margin-top:12px;"></div>
+    <div style="display:flex;justify-content:flex-end;margin-top:14px;"><button class="btn" onclick="closeQueueReview()">Close</button></div>
+  </div>
+</div>
 </body>
 </html>
