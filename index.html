@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<!-- BUILD MARKER: NB-154 (Worker and office sign-ins no longer share one window) -->
+<!-- BUILD MARKER: NB-155 (Coming back to the app no longer waits on a load stuck from before the pause) -->
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Timesheet App</title>
@@ -1956,6 +1956,15 @@ function serverProblemMessage(err) {
   return 'Could not reach the server.';
 }
 
+// A load sent just before the tablet slept can hang with its timeout frozen, holding up
+// the refresh when the app comes back. Loads started before the pause are dropped and re-sent.
+const inflightLoads = new Set();
+function dropLoadsStartedBefore(t) {
+  let n = 0;
+  inflightLoads.forEach(l => { if (l.at < t) { l.stale = true; l.ctrl.abort(); n++; } });
+  return n;
+}
+
 function api(action, payload = {}, _attempt = 0) {
   if (!SCRIPT_URL) return Promise.reject(new Error('No SCRIPT_URL configured'));
   if (previewWorker && !PREVIEW_ALLOWED.includes(action)) return Promise.reject(new Error("This is a read-only view of " + previewWorker + "'s screen — nothing can be changed here"));
@@ -1964,15 +1973,21 @@ function api(action, payload = {}, _attempt = 0) {
   // Never leave the screen on "Loading..." forever if Apps Script stalls
   const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
   const timer = ctrl ? setTimeout(() => ctrl.abort(), API_TIMEOUTS[action] || API_TIMEOUT_MS) : null;
+  const load = action === 'getData' && ctrl ? { ctrl, at: Date.now(), stale: false } : null;
+  if (load) inflightLoads.add(load);
   return fetch(SCRIPT_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'text/plain' },
     body: JSON.stringify({ action, ...payload, token: sentToken }),
     signal: ctrl ? ctrl.signal : undefined
   })
-  .finally(function() { if (timer) clearTimeout(timer); })
+  .finally(function() { if (timer) clearTimeout(timer); if (load) inflightLoads.delete(load); })
   .catch(function(err) {
-    if (err && err.name === 'AbortError') throw new Error('The server took too long to answer — please try again');
+    if (err && err.name === 'AbortError') {
+      const e = new Error(load && load.stale ? 'Restarted after a pause' : 'The server took too long to answer — please try again');
+      if (load && load.stale) e.restarted = true;
+      throw e;
+    }
     throw err;
   })
   .then(function(r) {
@@ -1987,6 +2002,7 @@ function api(action, payload = {}, _attempt = 0) {
     return data;
   })
   .catch(function(err) {
+    if (err.restarted) throw err;
     const isAppError = !err.busy && err.message && !/^HTTP \d|Bad response from server|Failed to fetch|NetworkError|network/i.test(err.message);
     if (isAppError || _attempt >= MAX_ATTEMPTS - 1) throw err;
     if (err.busy) return new Promise(function(resolve) { setTimeout(resolve, 2000); }).then(function() { return api(action, payload, _attempt + 1); });
@@ -2524,7 +2540,7 @@ async function pollJobs(preloaded) {
     }
   } catch (e) {
     if (slowNote) clearTimeout(slowNote);
-    if (mySession !== workerSession) return;
+    if (mySession !== workerSession || (e && e.restarted)) return;
     setSyncStatus('worker', 'error', 'Could not refresh');
     // One missed background refresh is not worth a warning; a failed first load or a long gap is
     if ((!e || !e.authError) && (!workerLastLoadOk || Date.now() - workerLastLoadOk > 3 * 60000)) setWorkerLoadBanner('error', serverProblemMessage(e) + ' Your jobs may be out of date. It will keep trying every minute.');
@@ -3657,7 +3673,7 @@ async function refreshOfficeNow() {
       localStorage.setItem('workers', JSON.stringify(workers));
         setSyncStatus('office', 'synced', 'Live from Google Sheets');
     } catch (e) {
-      setSyncStatus('office', 'error', 'Using cached data');
+      if (!e || !e.restarted) setSyncStatus('office', 'error', 'Using cached data');
     }
   } else {
     jobs = JSON.parse(localStorage.getItem('jobs') || '[]');
@@ -6271,10 +6287,16 @@ async function exportCSV() {
 let hiddenSince = 0;
 function refreshOnResume() {
   if (document.visibilityState === 'hidden') { hiddenSince = Date.now(); return; }
-  if (!hiddenSince || Date.now() - hiddenSince < 60000 || !navigator.onLine) return;
+  if (!hiddenSince || !navigator.onLine) return;
+  const pausedAt = hiddenSince;
+  const dropped = dropLoadsStartedBefore(pausedAt);
+  if (!dropped && Date.now() - pausedAt < 60000) return;
   hiddenSince = 0;
-  if (currentWorker && document.getElementById('timesheet-screen').style.display !== 'none') pollJobs();
-  else if (currentOfficeUser) refreshOffice();
+  // Let the dropped load finish unwinding first, then load fresh
+  setTimeout(() => {
+    if (currentWorker && document.getElementById('timesheet-screen').style.display !== 'none') pollJobs();
+    else if (currentOfficeUser) refreshOffice();
+  }, dropped ? 50 : 0);
 }
 document.addEventListener('visibilitychange', refreshOnResume);
 window.addEventListener('pageshow', e => { if (e.persisted) { hiddenSince = hiddenSince || 1; refreshOnResume(); } });
