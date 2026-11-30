@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<!-- BUILD MARKER: NB-157 (A load that gets no answer is retried after 25s instead of failing after 60s) -->
+<!-- BUILD MARKER: NB-159 (A load or sign-in with no answer after 8s sends a second copy and takes whichever answers first) -->
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Timesheet App</title>
@@ -1972,6 +1972,43 @@ function dropLoadsStartedBefore(t) {
   return n;
 }
 
+function sendJson(body, signal) {
+  return fetch(SCRIPT_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: body, signal: signal })
+    .then(function(r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status); // transient — worth retrying
+      return r.json().catch(function() { throw new Error('Bad response from server'); }); // non-JSON — also transient
+    });
+}
+
+// Google sometimes takes 20s+ to hand back an answer our script finished in a few seconds,
+// while a fresh request for the same thing comes back at once. Loads and sign-ins change
+// nothing, so if one has no answer after HEDGE_AFTER_MS a second copy goes out and whichever
+// answers first is used. Saves are never doubled.
+const HEDGE_ACTIONS = READ_ACTIONS.concat(['workerLogin', 'officeLogin']);
+const HEDGE_AFTER_MS = 8000;
+function hedgedSend(action, body, outer) {
+  if (!HEDGE_ACTIONS.includes(action) || typeof AbortController !== 'function') return sendJson(body, outer ? outer.signal : undefined);
+  return new Promise(function(resolve, reject) {
+    const tries = [];
+    let done = false, failed = 0, lastErr = null, hedge = null;
+    const finish = function(fn, v) { if (done) return; done = true; clearTimeout(hedge); tries.forEach(function(c) { c.abort(); }); fn(v); };
+    const start = function() {
+      const c = new AbortController();
+      tries.push(c);
+      sendJson(body, c.signal).then(function(v) { tries.splice(tries.indexOf(c), 1); finish(resolve, v); }, function(e) {
+        if (done) return;
+        failed++; lastErr = e;
+        if (failed === tries.length) finish(reject, e);
+      });
+    };
+    if (outer) outer.signal.addEventListener('abort', function() {
+      const e = new Error('aborted'); e.name = 'AbortError'; finish(reject, e);
+    });
+    start();
+    hedge = setTimeout(function() { if (!done) start(); }, HEDGE_AFTER_MS);
+  });
+}
+
 function api(action, payload = {}, _attempt = 0) {
   if (!SCRIPT_URL) return Promise.reject(new Error('No SCRIPT_URL configured'));
   if (previewWorker && !PREVIEW_ALLOWED.includes(action)) return Promise.reject(new Error("This is a read-only view of " + previewWorker + "'s screen — nothing can be changed here"));
@@ -1983,12 +2020,7 @@ function api(action, payload = {}, _attempt = 0) {
   const timer = ctrl ? setTimeout(() => ctrl.abort(), API_TIMEOUTS[action] || (isRead ? READ_TIMEOUT_MS : API_TIMEOUT_MS)) : null;
   const load = action === 'getData' && ctrl ? { ctrl, at: Date.now(), stale: false } : null;
   if (load) inflightLoads.add(load);
-  return fetch(SCRIPT_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'text/plain' },
-    body: JSON.stringify({ action, ...payload, token: sentToken }),
-    signal: ctrl ? ctrl.signal : undefined
-  })
+  return hedgedSend(action, JSON.stringify({ action, ...payload, token: sentToken }), ctrl)
   .finally(function() { if (timer) clearTimeout(timer); if (load) inflightLoads.delete(load); })
   .catch(function(err) {
     if (err && err.name === 'AbortError') {
@@ -1998,10 +2030,6 @@ function api(action, payload = {}, _attempt = 0) {
       throw e;
     }
     throw err;
-  })
-  .then(function(r) {
-    if (!r.ok) throw new Error('HTTP ' + r.status); // transient — worth retrying
-    return r.json().catch(function() { throw new Error('Bad response from server'); }); // non-JSON — also transient
   })
   .then(function(data) {
     if (data.newToken) takeRenewedToken(sentToken, data.newToken);
@@ -9380,6 +9408,7 @@ function woClearOrCancel() {
   }
 }
 
+let woRequest = null;
 function resetWOForm() {
   document.getElementById('wo-description').value = '';
   document.getElementById('wo-location').value = '';
@@ -9657,11 +9686,15 @@ async function createWorkOrder() {
   isCreatingWO = true;
   btn.disabled = true; btn.textContent = 'Creating...';
   setSyncStatus('office', 'pending', 'Creating work order...');
+  // One key per WO being raised: kept if it fails so pressing Create again can't make a second copy
+  const sig = JSON.stringify(job);
+  if (!woRequest || woRequest.sig !== sig) woRequest = { sig, key: 'wo-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10) };
   try {
-    const result = await api('createJob', { job });
+    const result = await api('createJob', { job: { ...job, requestKey: woRequest.key } });
+    woRequest = null;
     const created = result.job || { ...job, id: result.id, open: true };
     created.open = true;
-    jobs.push(created);
+    jobs = jobs.filter(j => j.id !== created.id).concat([created]);
     noteJobSaved(created.id, { id: created.id, open: true, property: created.property, description: created.description, assignedTo: created.assignedTo });
     if (currentWorker) { refreshWorkerJobList(); if (document.getElementById('worker-myjobs-section').style.display !== 'none') renderWorkerJobs(); }
     notifyJobAllocated(created, expandAssignedTo(created.assignedTo));
