@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<!-- BUILD MARKER: NB-156 (Only loads stuck for 20s+ are restarted on return, not ones still on their way) -->
+<!-- BUILD MARKER: NB-157 (A load that gets no answer is retried after 25s instead of failing after 60s) -->
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Timesheet App</title>
@@ -1934,6 +1934,10 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) saveW
 window.addEventListener('pagehide', saveWorkerCache);
 
 const API_TIMEOUTS = { workerLogin: 30000, officeLogin: 30000 };
+// Reads change nothing, so one that gets no answer can safely be sent again. The server answers
+// these in a few seconds, so after 25s the request is treated as lost rather than slow.
+const READ_ACTIONS = ['getData', 'getHistory', 'getJobPhotos', 'getSentNotifications', 'getWorkerView', 'ping'];
+const READ_TIMEOUT_MS = 25000;
 
 // Worker screen banner: loading / could not load, with a retry
 function setWorkerLoadBanner(state, text) {
@@ -1975,7 +1979,8 @@ function api(action, payload = {}, _attempt = 0) {
   const sentToken = payload.token || currentToken();
   // Never leave the screen on "Loading..." forever if Apps Script stalls
   const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
-  const timer = ctrl ? setTimeout(() => ctrl.abort(), API_TIMEOUTS[action] || API_TIMEOUT_MS) : null;
+  const isRead = READ_ACTIONS.includes(action);
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), API_TIMEOUTS[action] || (isRead ? READ_TIMEOUT_MS : API_TIMEOUT_MS)) : null;
   const load = action === 'getData' && ctrl ? { ctrl, at: Date.now(), stale: false } : null;
   if (load) inflightLoads.add(load);
   return fetch(SCRIPT_URL, {
@@ -1989,6 +1994,7 @@ function api(action, payload = {}, _attempt = 0) {
     if (err && err.name === 'AbortError') {
       const e = new Error(load && load.stale ? 'Restarted after a pause' : 'The server took too long to answer — please try again');
       if (load && load.stale) e.restarted = true;
+      else if (isRead) e.lostRead = true;
       throw e;
     }
     throw err;
@@ -2006,7 +2012,7 @@ function api(action, payload = {}, _attempt = 0) {
   })
   .catch(function(err) {
     if (err.restarted) throw err;
-    const isAppError = !err.busy && err.message && !/^HTTP \d|Bad response from server|Failed to fetch|NetworkError|network/i.test(err.message);
+    const isAppError = !err.busy && !err.lostRead && err.message && !/^HTTP \d|Bad response from server|Failed to fetch|NetworkError|network/i.test(err.message);
     if (isAppError || _attempt >= MAX_ATTEMPTS - 1) throw err;
     if (err.busy) return new Promise(function(resolve) { setTimeout(resolve, 2000); }).then(function() { return api(action, payload, _attempt + 1); });
     const delay = 500 * Math.pow(2, _attempt); // 500ms, then 1000ms
