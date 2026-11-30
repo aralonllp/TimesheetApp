@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<!-- BUILD MARKER: NB-155 (Coming back to the app no longer waits on a load stuck from before the pause) -->
+<!-- BUILD MARKER: NB-156 (Only loads stuck for 20s+ are restarted on return, not ones still on their way) -->
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Timesheet App</title>
@@ -1957,11 +1957,14 @@ function serverProblemMessage(err) {
 }
 
 // A load sent just before the tablet slept can hang with its timeout frozen, holding up
-// the refresh when the app comes back. Loads started before the pause are dropped and re-sent.
+// the refresh when the app comes back. Only a load that started before the pause AND has
+// been waiting a long time is dropped and re-sent; a quick switch away mid-load is left alone.
+const STUCK_LOAD_MS = 20000;
 const inflightLoads = new Set();
 function dropLoadsStartedBefore(t) {
   let n = 0;
-  inflightLoads.forEach(l => { if (l.at < t) { l.stale = true; l.ctrl.abort(); n++; } });
+  const now = Date.now();
+  inflightLoads.forEach(l => { if (l.at < t && now - l.at >= STUCK_LOAD_MS) { l.stale = true; l.ctrl.abort(); n++; } });
   return n;
 }
 
