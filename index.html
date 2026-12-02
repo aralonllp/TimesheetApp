@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<!-- BUILD MARKER: NB-160 (Queued saves only send from the sign-in that made them; ones the server refuses can be reviewed) -->
+<!-- BUILD MARKER: NB-176 (Live: NB-160 + tablet scroll to the field being typed in (NB-170/171) + Take photo (NB-174/175)) -->
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Timesheet App</title>
@@ -280,10 +280,15 @@ textarea { height: 60px; resize: none; }
 .photo-cap { font-size: 12px; margin-top: 6px; word-break: break-word; }
 .photo-meta { font-size: 11px; color: var(--color-text-secondary); margin-top: 2px; }
 .photo-lock { font-size: 12px; color: var(--color-text-secondary); font-style: italic; }
-.photo-add-actions { display: flex; gap: 8px; flex-wrap: wrap; }
-.photo-pick { position: relative; overflow: hidden; cursor: pointer; }
+.photo-add-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.photo-add-actions > .btn { margin: 0 !important; height: 40px; min-height: 40px !important; padding-top: 0 !important; padding-bottom: 0 !important; box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; line-height: 1; }
+.photo-pick { position: relative; overflow: hidden; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; min-width: 112px; box-sizing: border-box; }
 .photo-pick input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
 .photo-pick.photo-pick-off { opacity: 0.5; pointer-events: none; }
+@media (pointer: fine) { .photo-cam { display: none !important; } }
+.ss-input { scroll-margin-top: 14px; }
+#worker-entries-section textarea, #worker-entries-section input { scroll-margin-top: 44px; }
+body.ss-lifting { padding-bottom: 75vh; }
 .photo-pend-row input:disabled { background: var(--color-background-secondary); color: var(--color-text-secondary); }
 .photo-pending { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
 .photo-pend-row { display: flex; gap: 8px; align-items: center; }
@@ -6443,6 +6448,26 @@ function ssAttach(selId, placeholder) {
   ssSyncLabel(selId);
 }
 
+// On a tablet the keyboard covers the bottom half, so bring the picker to the top to leave room for the list.
+let ssLiftAt = 0, ssLiftEl = null;
+function ssLift(inp) {
+  if (!window.matchMedia || !matchMedia('(pointer: coarse)').matches) return;
+  if (inp === ssLiftEl && Date.now() - ssLiftAt < 600) return;
+  if (!inp.classList.contains('ss-input') && inp.getBoundingClientRect().top < window.innerHeight * 0.35) return;
+  ssLiftAt = Date.now(); ssLiftEl = inp;
+  document.body.classList.add('ss-lifting');
+  const go = () => { if (document.activeElement === inp || inp.classList.contains('ss-open')) inp.scrollIntoView({ block: 'start', behavior: 'smooth' }); };
+  go();
+  setTimeout(go, 350);
+}
+document.addEventListener('focusin', e => {
+  const t = e.target;
+  if (!t.matches || !t.closest('#worker-entries-section')) return;
+  if (t.matches('textarea, input[type="text"]:not(.ss-input), input[type="number"], input:not([type])')) ssLift(t);
+});
+document.addEventListener('focusout', () => setTimeout(() => {
+  if (document.body.classList.contains('ss-lifting') && !document.querySelector('.ss-drop.ss-open')) document.body.classList.remove('ss-lifting');
+}, 300));
 function ssOpen(selId) {
   // Close any other open dropdowns
   document.querySelectorAll('.ss-drop.ss-open').forEach(function(d) {
@@ -6457,6 +6482,7 @@ function ssOpen(selId) {
   inp.classList.add('ss-open');
   dd.classList.add('ss-open');
   ssDraw(selId, '');
+  ssLift(inp);
 }
 
 function ssClose(selId) {
@@ -8720,6 +8746,7 @@ function renderPhotosPanel(ctx, id) {
             ${photoUploading ? '' : `<button class="photo-pend-x" title="Remove" onclick="removePendingPhoto('${key}', '${pp.key}')">×</button>`}
           </div>`).join('') + '</div>' : ''}
         <div class="photo-add-actions">
+          <label class="btn btn-sm photo-pick photo-cam${photoUploading ? ' photo-pick-off' : ''}">Take photo<input type="file" accept="image/*" capture="environment" onchange="pickJobPhotos('${key}', this)"${photoUploading ? ' disabled' : ''}></label>
           <label class="btn btn-sm photo-pick${photoUploading ? ' photo-pick-off' : ''}">Add photos<input type="file" accept="image/*" multiple onchange="pickJobPhotos('${key}', this)"${photoUploading ? ' disabled' : ''}></label>
           ${pending.length ? `<button class="btn btn-sm btn-primary" id="${photoPanelId(ctx, k)}-up" onclick="uploadPendingPhotos('${key}')">Upload ${pending.length} photo${pending.length === 1 ? '' : 's'}</button>` : ''}
         </div>
@@ -9841,6 +9868,7 @@ function rjPropOpen(inp) {
   inp.readOnly = false; inp.value = '';
   inp.classList.add('ss-open'); dd.classList.add('ss-open');
   rjPropDraw(cid, '');
+  ssLift(inp);
 }
 function rjPropFilter(inp) {
   var cid = inp.id.replace('_ssi', '');
