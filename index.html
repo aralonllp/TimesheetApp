@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<!-- BUILD MARKER: NB-176.2 (Live hotfix: WO, holding WO, comments, schedule and weekend cover saves resent safely when Google is slow to answer) -->
+<!-- BUILD MARKER: NB-176.3 (Live hotfix: backup copy after 5s; WO, holding WO, comments, schedule and weekend cover saves resent safely) -->
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Timesheet App</title>
@@ -1998,7 +1998,7 @@ const TAB_ID = Math.random().toString(36).slice(2, 10);
 let lastSaveStamp = 0;
 function nextSaveStamp() { lastSaveStamp = Math.max(Date.now(), lastSaveStamp + 1); return TAB_ID + ':' + lastSaveStamp; }
 function oneOffKey(prefix) { return prefix + '-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10); }
-const HEDGE_AFTER_MS = 8000;
+const HEDGE_AFTER_MS = 5000;
 function hedgedSend(action, body, outer) {
   if (!HEDGE_ACTIONS.includes(action) || typeof AbortController !== 'function') return sendJson(body, outer ? outer.signal : undefined);
   return new Promise(function(resolve, reject) {
