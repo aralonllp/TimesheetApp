@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<!-- BUILD MARKER: NB-176.1 (Live hotfix: creating a WO sends a backup copy when Google is slow to answer) -->
+<!-- BUILD MARKER: NB-176.2 (Live hotfix: WO, holding WO, comments, schedule and weekend cover saves resent safely when Google is slow to answer) -->
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Timesheet App</title>
@@ -1990,8 +1990,14 @@ function sendJson(body, signal) {
 // while a fresh request for the same thing comes back at once. Loads and sign-ins change
 // nothing, so if one has no answer after HEDGE_AFTER_MS a second copy goes out and whichever
 // answers first is used. Other saves are never doubled.
-// createJob carries a one-off requestKey, so a second copy returns the WO the first one made.
-const HEDGE_ACTIONS = READ_ACTIONS.concat(['workerLogin', 'officeLogin', 'createJob']);
+// These saves are safe to send twice: creates carry a one-off key the server recognises,
+// schedule and weekend cover saves carry a stamp so a late copy can't undo a newer change.
+const RESEND_SAVES = ['createJob', 'createHoldingJob', 'addJobComment', 'saveScheduleItems', 'deleteScheduleItem', 'setWeekendCover'];
+const HEDGE_ACTIONS = READ_ACTIONS.concat(['workerLogin', 'officeLogin'], RESEND_SAVES);
+const TAB_ID = Math.random().toString(36).slice(2, 10);
+let lastSaveStamp = 0;
+function nextSaveStamp() { lastSaveStamp = Math.max(Date.now(), lastSaveStamp + 1); return TAB_ID + ':' + lastSaveStamp; }
+function oneOffKey(prefix) { return prefix + '-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10); }
 const HEDGE_AFTER_MS = 8000;
 function hedgedSend(action, body, outer) {
   if (!HEDGE_ACTIONS.includes(action) || typeof AbortController !== 'function') return sendJson(body, outer ? outer.signal : undefined);
@@ -2033,7 +2039,7 @@ function api(action, payload = {}, _attempt = 0) {
     if (err && err.name === 'AbortError') {
       const e = new Error(load && load.stale ? 'Restarted after a pause' : 'The server took too long to answer — please try again');
       if (load && load.stale) e.restarted = true;
-      else if (isRead || action === 'createJob') e.lostRead = true;
+      else if (isRead || RESEND_SAVES.includes(action)) e.lostRead = true;
       throw e;
     }
     throw err;
@@ -4119,7 +4125,7 @@ async function sendBackJob(id) {
     noteJobSaved(id, { open: true, pendingClose: false });
     localStorage.setItem('jobs', JSON.stringify(jobs));
     try {
-      const c = await api('addJobComment', { jobId: id, text: 'Sent back: ' + reason, performedBy: officeUserName() || 'Office' });
+      const c = await api('addJobComment', { jobId: id, text: 'Sent back: ' + reason, performedBy: officeUserName() || 'Office', commentId: oneOffKey('jc') });
       if (c && c.comment) jobComments.push(c.comment);
     } catch (e) { /* comment is a nice-to-have; the reopen already succeeded */ }
     const notified = notifyJobReopened(job, reason);
@@ -4237,7 +4243,7 @@ async function addJobCommentUI(id) {
   if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
   if (ta) ta.disabled = true;
   try {
-    const res = await api('addJobComment', { jobId: key, text, performedBy: officeUserName() || 'Office' });
+    const res = await api('addJobComment', { jobId: key, text, performedBy: officeUserName() || 'Office', commentId: oneOffKey('jc') });
     if (!res || !res.comment) throw new Error('The Apps Script is still running the previous version — publish a new deployment version and try again.');
     jobComments.push(res.comment);
     delete jobCommentDrafts[key];
@@ -7324,7 +7330,7 @@ async function saveWeekendCover(weekStart, fields, sel) {
   const selects = Array.from(document.querySelectorAll(`tr[data-week="${weekStart}"] select, tr[data-week="${weekStart}"] button`));
   selects.forEach(x => { x.disabled = true; });
   try {
-    const res = await api('setWeekendCover', { weekStart, ...fields, performedBy: officeUserName() });
+    const res = await api('setWeekendCover', { weekStart, ...fields, performedBy: officeUserName(), stamp: nextSaveStamp() });
     if (!res || res.weekStart !== weekStart) throw new Error('The Apps Script is still running the previous version — publish a new deployment version and try again.');
     if (fields.split && !res.split) throw new Error('The Apps Script is still running the previous version — publish a new deployment version and try again.');
     if (!fields.split) wcSplitOpen.delete(weekStart);
@@ -7943,7 +7949,7 @@ function closeSchedModal() {
 
 function newLinkId() { return 'lk' + Date.now() + Math.random().toString(36).slice(2, 7); }
 function schedOthersOf(members, me) { return members.filter(n => n !== me).join(', '); }
-function schedPlainItem(x) { const c = { ...x }; delete c._pending; return c; }
+function schedPlainItem(x) { const c = { ...x }; delete c._pending; delete c.stamp; return c; }
 
 // ── Move an unfinished job slot into the following week ─────────
 function schedJobUnfinished(it) {
@@ -8066,8 +8072,9 @@ function schedCommit(items, previous, deleteIds) {
   if (deleteIds.length) { schedule = schedule.filter(x => !deleteIds.includes(x.id)); deleteIds.forEach(id => schedPendingDeletes.add(id)); }
   renderScheduleGrid();
   const ids = items.map(x => x.id);
+  const stamp = nextSaveStamp();
   if (items.length) schedEnqueue(async () => {
-    const payload = items.map(schedPlainItem);
+    const payload = items.map(x => ({ ...schedPlainItem(x), stamp }));
     const result = await api('saveScheduleItems', { items: payload, performedBy: officeUserName() });
     noteSchedSaved((result.items && result.items.length) ? result.items.map(it => ({ ...(payload.find(x => x.id === it.id) || {}), ...it })) : payload);
     (result.items || []).forEach(it => {
@@ -9538,7 +9545,7 @@ async function raiseHoldingJob() {
   btn.disabled = true; btn.textContent = 'Raising...';
   try {
     const loc = locationsAll.find(p => p.name === property);
-    const res = await api('createHoldingJob', { job: { property, description, worker: currentWorker, costCentre: loc ? loc.costCentre : '' }, performedBy: currentWorker });
+    const res = await api('createHoldingJob', { job: { property, description, worker: currentWorker, costCentre: loc ? loc.costCentre : '', requestKey: oneOffKey('hwo') }, performedBy: currentWorker });
     if (!res || !res.id) throw new Error('The Apps Script is still running the previous version — ask the office to publish a new deployment version.');
     const job = { priority: '', costCode: '', estHours: '', schedStart: '', schedEnd: '', ...(res.job || {}), id: res.id, property, description, assignedTo: currentWorker, reportedBy: currentWorker, reportedDate: localDateStr(new Date()), open: true, holding: true };
     jobs.push(job);
