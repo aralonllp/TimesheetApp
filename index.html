@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<!-- BUILD MARKER: NB-176 (Live: NB-160 + tablet scroll to the field being typed in (NB-170/171) + Take photo (NB-174/175)) -->
+<!-- BUILD MARKER: NB-176.1 (Live hotfix: creating a WO sends a backup copy when Google is slow to answer) -->
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Timesheet App</title>
@@ -1989,8 +1989,9 @@ function sendJson(body, signal) {
 // Google sometimes takes 20s+ to hand back an answer our script finished in a few seconds,
 // while a fresh request for the same thing comes back at once. Loads and sign-ins change
 // nothing, so if one has no answer after HEDGE_AFTER_MS a second copy goes out and whichever
-// answers first is used. Saves are never doubled.
-const HEDGE_ACTIONS = READ_ACTIONS.concat(['workerLogin', 'officeLogin']);
+// answers first is used. Other saves are never doubled.
+// createJob carries a one-off requestKey, so a second copy returns the WO the first one made.
+const HEDGE_ACTIONS = READ_ACTIONS.concat(['workerLogin', 'officeLogin', 'createJob']);
 const HEDGE_AFTER_MS = 8000;
 function hedgedSend(action, body, outer) {
   if (!HEDGE_ACTIONS.includes(action) || typeof AbortController !== 'function') return sendJson(body, outer ? outer.signal : undefined);
@@ -2032,7 +2033,7 @@ function api(action, payload = {}, _attempt = 0) {
     if (err && err.name === 'AbortError') {
       const e = new Error(load && load.stale ? 'Restarted after a pause' : 'The server took too long to answer — please try again');
       if (load && load.stale) e.restarted = true;
-      else if (isRead) e.lostRead = true;
+      else if (isRead || action === 'createJob') e.lostRead = true;
       throw e;
     }
     throw err;
