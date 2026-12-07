@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<!-- BUILD MARKER: NB-176.4 (Live: Full Schedule tab for workers; backup copy after 5s; safe resends) -->
+<!-- BUILD MARKER: NB-176.5 (Live: Full Schedule tab with clearer day borders; backup copy after 5s; safe resends) -->
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Timesheet App</title>
@@ -370,7 +370,13 @@ label.sched-with-check { display: inline-flex; align-items: center; gap: 8px; ma
 .sched-legend { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 12px; }
 .sched-pill { font-size: 11px; font-weight: 600; padding: 3px 10px; border-radius: 20px; }
 .fs-grid { min-width: 760px; }
-.fs-grid td { padding: 6px 8px; font-size: 12px; line-height: 1.35; }
+.fs-grid th, .fs-grid td { border: 1px solid #c9ced6; }
+.fs-grid td { padding: 8px 10px; font-size: 12px; line-height: 1.35; }
+.fs-grid tbody tr + tr > * { border-top: 3px solid #5f6b7a; }
+.fs-grid tbody th { background: #f1f3f6; }
+.fs-grid tbody tr.fs-today > * { background: #f7f9fc; }
+.fs-grid tbody tr.fs-today th { background: #e3e9f1; }
+.fs-today-tag { display: block; font-size: 11px; font-weight: 600; color: var(--color-text-secondary); margin-top: 2px; }
 .fs-grid thead th.fs-me { text-decoration: underline; }
 .fs-item + .fs-item { margin-top: 6px; padding-top: 6px; border-top: 0.5px dashed var(--color-border-secondary); }
 .fs-sub { color: var(--color-text-secondary); font-size: 11px; }
@@ -8434,11 +8440,11 @@ function renderFullSchedule() {
   let html = `<thead><tr><th class="sched-corner">Week ${isoWeekNumber(start)}</th>`
     + names.map(n => `<th class="${n === currentWorker ? 'fs-me' : ''}" title="${escWO(n)}">${escWO(n)}</th>`).join('') + '</tr></thead><tbody>';
   days.forEach(d => {
-    const ds = localDateStr(d), t = ds === today ? ' class="sched-today"' : '';
-    html += `<tr><th${t}>${schedDayName(d)} ${ordinal(d.getDate())}</th>`;
+    const ds = localDateStr(d);
+    html += `<tr${ds === today ? ' class="fs-today"' : ''}><th>${schedDayName(d)} ${ordinal(d.getDate())}${ds === today ? '<span class="fs-today-tag">Today</span>' : ''}</th>`;
     names.forEach(n => {
       const items = teamSchedule.filter(x => x.date === ds && x.worker === n).sort((a, b) => (a.sort || 0) - (b.sort || 0));
-      html += `<td${t}>${items.map(fsItemHtml).join('')}</td>`;
+      html += `<td>${items.map(fsItemHtml).join('')}</td>`;
     });
     html += '</tr>';
   });
