@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<!-- BUILD MARKER: NB-176.3 (Live hotfix: backup copy after 5s; WO, holding WO, comments, schedule and weekend cover saves resent safely) -->
+<!-- BUILD MARKER: NB-176.4 (Live: Full Schedule tab for workers; backup copy after 5s; safe resends) -->
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Timesheet App</title>
@@ -369,6 +369,12 @@ label.sched-with-check { display: inline-flex; align-items: center; gap: 8px; ma
 .sched-week-range { font-size: 12px; color: var(--color-text-secondary); }
 .sched-legend { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 12px; }
 .sched-pill { font-size: 11px; font-weight: 600; padding: 3px 10px; border-radius: 20px; }
+.fs-grid { min-width: 760px; }
+.fs-grid td { padding: 6px 8px; font-size: 12px; line-height: 1.35; }
+.fs-grid thead th.fs-me { text-decoration: underline; }
+.fs-item + .fs-item { margin-top: 6px; padding-top: 6px; border-top: 0.5px dashed var(--color-border-secondary); }
+.fs-sub { color: var(--color-text-secondary); font-size: 11px; }
+.fs-note { font-style: italic; }
 .sched-scroll { overflow-x: auto; border: 0.5px solid var(--color-border-tertiary); border-radius: var(--border-radius-md); }
 @media (min-width: 1000px) { .sched-scroll { overflow-x: clip; } }
 .sched-grid { border-collapse: collapse; width: 100%; min-width: 900px; table-layout: fixed; }
@@ -735,6 +741,7 @@ label.sched-with-check { display: inline-flex; align-items: center; gap: 8px; ma
       <div class="office-subnav">
         <button class="active" id="wtab-log" onclick="switchWorkerTab('log')">Log Time</button>
         <button id="wtab-myweek" onclick="switchWorkerTab('myweek')">My Week</button>
+        <button id="wtab-fullsched" onclick="switchWorkerTab('fullsched')">Full Schedule</button>
         <button id="wtab-myjobs" onclick="switchWorkerTab('myjobs')">My Jobs</button>
         <button id="wtab-c-wocreate" class="comms-tab" style="display:none;" onclick="commsGo('wocreate')">WO Creation</button>
         <button id="wtab-c-jobs" class="comms-tab" style="display:none;" onclick="commsGo('jobs')">Jobs</button>
@@ -742,6 +749,21 @@ label.sched-with-check { display: inline-flex; align-items: center; gap: 8px; ma
         <button id="wtab-c-overtime" class="comms-tab" style="display:none;" onclick="commsGo('overtime')">Overtime</button>
         <button id="wtab-c-weekapprovals" class="comms-tab" style="display:none;" onclick="commsGo('weekapprovals')">Weekly Approvals</button>
         <button id="wtab-c-recurring" class="comms-tab" style="display:none;" onclick="commsGo('recurring')">Recurring Jobs</button>
+      </div>
+
+      <div id="worker-fullsched-section" style="display:none;">
+        <div class="card">
+          <div class="sched-head" style="margin-bottom:12px;">
+            <button class="btn btn-sm" onclick="fsShiftWeek(-1)">◀</button>
+            <div>
+              <div class="sched-week-title" id="fs-week-title">—</div>
+              <div class="sched-week-range" id="fs-week-range"></div>
+            </div>
+            <button class="btn btn-sm" onclick="fsShiftWeek(1)">▶</button>
+            <button class="btn btn-sm" onclick="fsGoToday()">This week</button>
+          </div>
+          <div class="sched-scroll"><table class="sched-grid fs-grid" id="fs-grid"></table></div>
+        </div>
       </div>
 
       <div id="worker-myweek-section" style="display:none;">
@@ -1805,6 +1827,7 @@ function applyCommsMode(role) {
   const nw = document.getElementById('notif-wrap'); if (nw) nw.style.display = on ? 'none' : '';
   const hl = document.getElementById('hold-raise-link'); if (hl) hl.style.display = on ? 'none' : '';
   if (on) document.getElementById('wtab-myweek').style.display = 'none';
+  if (on) document.getElementById('wtab-fullsched').style.display = 'none';
   const nav = document.querySelector('.nav'); if (nav) nav.style.display = on ? 'none' : '';
   document.getElementById('otab-c-log').style.display = on ? '' : 'none';
   // Comms use the office Jobs tab, which does everything My Jobs does and more
@@ -2525,6 +2548,8 @@ function finishWorkerLogin(name) {
   wkWeekStart = mondayOf(new Date());
   const meW = workers.find(x => x.name === currentWorker);
   document.getElementById('wtab-myweek').style.display = meW && !isOnSchedule(meW) ? 'none' : '';
+  document.getElementById('wtab-fullsched').style.display = '';
+  fsWeekStart = mondayOf(new Date());
   applyCommsMode(loginTeam && /^comms/i.test(loginTeam) ? loginTeam : (isCommsWorker(meW) ? meW.team : ''));
   loginTeam = '';
   document.getElementById('wjobs-search').value = '';
@@ -2638,6 +2663,7 @@ async function pollJobs(preloaded) {
     const photoBusy = photoUploading || (document.activeElement && document.activeElement.closest && document.activeElement.closest('.job-photos'));
     if (!photoBusy && document.getElementById('worker-myjobs-section').style.display !== 'none') renderWorkerJobs();
     if (document.getElementById('worker-myweek-section').style.display !== 'none') renderWorkerWeek();
+    if (document.getElementById('worker-fullsched-section').style.display !== 'none') renderFullSchedule();
     if (!previewWorker && (data.commsRole || commsRole)) { if ((data.commsRole || '') !== commsRole) applyCommsMode(data.commsRole || ''); commsRenderOffice(); }
     setWorkerLoadBanner('', '');
     workerLastLoadOk = Date.now();
@@ -7479,6 +7505,7 @@ function setScheduleFromData(data) {
     schedule = server;
   }
   if (Array.isArray(data.scheduleStatuses)) scheduleStatuses = data.scheduleStatuses;
+  if (Array.isArray(data.teamSchedule)) { teamSchedule = data.teamSchedule; teamScheduleWorkers = data.teamScheduleWorkers || []; }
   setWeekendCoverFromData(data);
   const wcTab = document.getElementById('office-tab-weekendcover');
   if (wcTab && wcTab.style.display === 'block') renderWeekendCover();
@@ -8376,6 +8403,48 @@ async function toggleWorkerOnSchedule(name) {
   }
 }
 
+// ── Full Schedule: everyone's week, plain and read-only ──
+let teamSchedule = [], teamScheduleWorkers = [], fsWeekStart = null;
+function fsShiftWeek(n) { fsWeekStart = addDaysLocal(fsWeekStart || mondayOf(new Date()), 7 * n); renderFullSchedule(); }
+function fsGoToday() { fsWeekStart = mondayOf(new Date()); renderFullSchedule(); }
+function fsItemHtml(it) {
+  const note = it.note ? `<div class="fs-note">${escWO(it.note)}</div>` : '';
+  if (it.type === 'status') return `<div class="fs-item"><strong>${escWO(it.status)}</strong>${note}</div>`;
+  if (it.type === 'job') {
+    const main = it.property ? propLabel(it.property, 60) : (it.description || it.jobId);
+    const sub = [it.property ? it.jobId : '', it.property ? it.description : ''].filter(Boolean).map(escWO).join(' · ');
+    const withW = it.withWorkers ? `<div class="fs-sub">With ${escWO(it.withWorkers)}</div>` : '';
+    return `<div class="fs-item"><strong>${escWO(main)}</strong>${sub ? `<div class="fs-sub">${sub}</div>` : ''}${withW}${note}</div>`;
+  }
+  return `<div class="fs-item">${escWO(it.note)}</div>`;
+}
+function renderFullSchedule() {
+  const grid = document.getElementById('fs-grid');
+  if (!grid) return;
+  if (!fsWeekStart) fsWeekStart = mondayOf(new Date());
+  const start = fsWeekStart, today = localDateStr(new Date());
+  const names = teamScheduleWorkers.length ? teamScheduleWorkers : scheduleOps().map(w => w.name);
+  const days = Array.from({ length: 7 }, (_, i) => addDaysLocal(start, i))
+    .filter((d, i) => i < 5 || teamSchedule.some(x => x.date === localDateStr(d)));
+  const last = days[days.length - 1];
+  document.getElementById('fs-week-title').textContent = 'Week ' + isoWeekNumber(start);
+  const tooOld = scheduleFrom && localDateStr(addDaysLocal(start, 6)) < scheduleFrom;
+  document.getElementById('fs-week-range').textContent = shortDot(start) + ' to ' + shortDot(last) + (tooOld ? ' (only the last 4 weeks are shown)' : '');
+  if (!names.length) { grid.innerHTML = '<tr><td style="padding:12px;">No schedule yet.</td></tr>'; return; }
+  let html = `<thead><tr><th class="sched-corner">Week ${isoWeekNumber(start)}</th>`
+    + names.map(n => `<th class="${n === currentWorker ? 'fs-me' : ''}" title="${escWO(n)}">${escWO(n)}</th>`).join('') + '</tr></thead><tbody>';
+  days.forEach(d => {
+    const ds = localDateStr(d), t = ds === today ? ' class="sched-today"' : '';
+    html += `<tr><th${t}>${schedDayName(d)} ${ordinal(d.getDate())}</th>`;
+    names.forEach(n => {
+      const items = teamSchedule.filter(x => x.date === ds && x.worker === n).sort((a, b) => (a.sort || 0) - (b.sort || 0));
+      html += `<td${t}>${items.map(fsItemHtml).join('')}</td>`;
+    });
+    html += '</tr>';
+  });
+  grid.innerHTML = html + '</tbody>';
+}
+
 function wkShiftWeek(n) { wkWeekStart = addDaysLocal(wkWeekStart || mondayOf(new Date()), 7 * n); renderWorkerWeek(); }
 function wkGoToday() { wkWeekStart = mondayOf(new Date()); renderWorkerWeek(); }
 
@@ -8529,6 +8598,7 @@ async function workerCloseJob(id, btn) {
     if (typeof ssSyncLabel === 'function') ssSyncLabel('job-select');
     renderWorkerJobs();
     if (document.getElementById('worker-myweek-section').style.display !== 'none') renderWorkerWeek();
+    if (document.getElementById('worker-fullsched-section').style.display !== 'none') renderFullSchedule();
     setSyncStatus('worker', 'synced', id + ' closed');
   } catch (err) {
     unlock();
@@ -8543,12 +8613,15 @@ function switchWorkerTab(tab) {
   document.getElementById('wtab-log').classList.toggle('active', tab === 'log');
   document.getElementById('wtab-myjobs').classList.toggle('active', tab === 'myjobs');
   document.getElementById('wtab-myweek').classList.toggle('active', tab === 'myweek');
+  document.getElementById('wtab-fullsched').classList.toggle('active', tab === 'fullsched');
+  document.getElementById('worker-fullsched-section').style.display = tab === 'fullsched' ? 'block' : 'none';
   document.getElementById('worker-entries-section').style.display = tab === 'log' ? 'block' : 'none';
   document.getElementById('worker-myjobs-section').style.display = tab === 'myjobs' ? 'block' : 'none';
   document.getElementById('worker-myweek-section').style.display = tab === 'myweek' ? 'block' : 'none';
-  document.getElementById('worker-subtitle').textContent = tab === 'myjobs' ? 'Work orders assigned to you' : tab === 'myweek' ? 'Your schedule for the week' : 'Log time against a job';
+  document.getElementById('worker-subtitle').textContent = tab === 'myjobs' ? 'Work orders assigned to you' : tab === 'myweek' ? 'Your schedule for the week' : tab === 'fullsched' ? 'Everyone\'s schedule for the week' : 'Log time against a job';
   if (tab === 'myjobs') renderWorkerJobs();
   if (tab === 'myweek') renderWorkerWeek();
+  if (tab === 'fullsched') renderFullSchedule();
 }
 
 function setWorkerJobsView(view) {
