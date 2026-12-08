@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<!-- BUILD MARKER: NB-176.8 (Live: raise WO from the schedule in the background; area locks (server); Admin request timer; background WO creation; Full Schedule; safe resends) -->
+<!-- BUILD MARKER: NB-176.9 (Live: schedule Change days; raise WO from the schedule in the background; area locks (server); Admin request timer; background WO creation; Full Schedule; safe resends) -->
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Timesheet App</title>
@@ -1085,9 +1085,15 @@ label.sched-with-check { display: inline-flex; align-items: center; gap: 8px; ma
           </div>
           <div id="sched-move-wrap" style="display:none;margin-top:14px;padding-top:12px;border-top:0.5px solid var(--color-border-tertiary);">
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button type="button" class="btn btn-sm" id="sched-days-btn" onclick="schedDaysToggle()">Change days</button>
               <button type="button" class="btn btn-sm" id="sched-move-btn" onclick="schedMoveToggle()">Move to next week</button>
               <button type="button" class="btn btn-sm" id="sched-worker-btn" onclick="schedWorkerToggle()">Change worker</button>
               <button type="button" class="btn btn-sm" id="sched-close-job" onclick="schedCloseJob()" style="color:#1e6b34;border-color:#a9d8b8;">Close Job</button>
+            </div>
+            <div id="sched-days-box" style="display:none;margin-top:8px;">
+              <p class="wo-hint" style="margin-top:0;" id="sched-days-hint">Which days this week?</p>
+              <div class="wo-chips" id="sched-days-change"></div>
+              <button type="button" class="btn btn-sm btn-primary" style="margin-top:8px;" onclick="schedApplyDays()">Apply</button>
             </div>
             <div id="sched-move-box" style="display:none;margin-top:8px;">
               <p class="wo-hint" style="margin-top:0;">Which day next week?</p>
@@ -8129,7 +8135,19 @@ function schedSetupMove(it) {
   document.getElementById('sched-worker-box').style.display = 'none';
   document.getElementById('sched-worker-select').innerHTML = '<option value="">Select a worker...</option>' +
     others.map(w => `<option value="${escWO(w.name)}">${escWO(w.name)}</option>`).join('');
-  wrap.style.display = show || canClose ? '' : 'none';
+  const canDays = !!it && it.type === 'job' && !!it.id && !isWeekendDate(it.date);
+  document.getElementById('sched-days-btn').style.display = canDays ? '' : 'none';
+  document.getElementById('sched-days-box').style.display = 'none';
+  if (canDays) {
+    const mon = mondayOf(new Date(it.date + 'T00:00:00'));
+    const on = new Set(schedJobDays(it).map(x => x.date));
+    renderSchedChips('sched-days-change', Array.from({ length: 5 }, (_, i) => {
+      const d = addDaysLocal(mon, i);
+      return { value: localDateStr(d), label: SCHED_DAY_NAMES[i].slice(0, 3) + ' ' + d.getDate(), title: fmtUKDate(localDateStr(d)) };
+    }), on);
+    document.getElementById('sched-days-hint').textContent = 'Days ' + it.jobId + ' is on ' + (workerInitials(it.worker) || it.worker) + "'s schedule this week. Tick or untick to change them.";
+  }
+  wrap.style.display = show || canClose || canDays ? '' : 'none';
   document.getElementById('sched-move-box').style.display = 'none';
   if (!show) return;
   const nextMon = addDaysLocal(mondayOf(new Date(it.date + 'T00:00:00')), 7);
@@ -8153,12 +8171,81 @@ function schedMoveToggle() {
   const box = document.getElementById('sched-move-box');
   box.style.display = box.style.display === 'none' ? '' : 'none';
   document.getElementById('sched-worker-box').style.display = 'none';
+  document.getElementById('sched-days-box').style.display = 'none';
 }
 
 function schedWorkerToggle() {
   const box = document.getElementById('sched-worker-box');
   box.style.display = box.style.display === 'none' ? '' : 'none';
   document.getElementById('sched-move-box').style.display = 'none';
+  document.getElementById('sched-days-box').style.display = 'none';
+}
+
+function schedDaysToggle() {
+  const box = document.getElementById('sched-days-box');
+  box.style.display = box.style.display === 'none' ? '' : 'none';
+  document.getElementById('sched-move-box').style.display = 'none';
+  document.getElementById('sched-worker-box').style.display = 'none';
+}
+
+// The weekday slots of this job on this worker's schedule in the same week, one per day
+function schedJobDays(it) {
+  const mon = mondayOf(new Date(it.date + 'T00:00:00'));
+  const days = Array.from({ length: 5 }, (_, i) => localDateStr(addDaysLocal(mon, i)));
+  const seen = {};
+  return schedule.filter(x => x.type === 'job' && x.worker === it.worker && String(x.jobId) === String(it.jobId) && days.includes(x.date) && !x._awaitWO)
+    .sort((a, b) => a.date.localeCompare(b.date)).filter(x => seen[x.date] ? false : (seen[x.date] = true));
+}
+
+// Change which days a WO is on for one worker this week. Slots move to the new days keeping
+// their notes (and meet-ups move with them); extra days get a copy, days taken away are removed.
+function schedApplyDays() {
+  if (!schedModalState || !schedModalState.id) return;
+  const cur = schedule.find(x => x.id === schedModalState.id);
+  if (!cur) return;
+  if (!navigator.onLine || !SCRIPT_URL) { alert('You need to be online to change the schedule'); return; }
+  const want = Array.from(document.querySelectorAll('#sched-days-change .wo-chip.on')).map(b => b.dataset.v).sort();
+  if (!want.length) { alert('Pick at least one day. To take it off the schedule altogether, use Delete.'); return; }
+  const slots = schedJobDays(cur);
+  const have = slots.map(x => x.date);
+  const removed = have.filter(d => !want.includes(d)), added = want.filter(d => !have.includes(d));
+  if (!removed.length && !added.length) { schedDaysToggle(); return; }
+  const dayName = ds => { const d = new Date(ds + 'T00:00:00'); return SCHED_DAY_NAMES[(d.getDay() + 6) % 7].slice(0, 3) + ' ' + d.getDate(); };
+  const loggedOn = (worker, ds) => entries.filter(e => String(e.worker || '').trim() === worker && normaliseDate(e.date) === ds && String(e.jobId) === String(cur.jobId)).reduce((t, e) => t + (parseFloat(e.hours) || 0), 0);
+  const items = [], previous = [], deleteIds = [];
+  const nextSort = (worker, ds) => schedule.filter(x => x.worker === worker && x.date === ds).reduce((m, x) => Math.max(m, parseFloat(x.sort) || 0), 0) + 1 + items.filter(x => x.worker === worker && x.date === ds).length;
+  const hideIfLogged = (worker, ds) => {
+    const hidden = schedule.some(h => h.type === 'hide' && h.worker === worker && h.date === ds && String(h.jobId) === String(cur.jobId));
+    if (loggedOn(worker, ds) > 0 && !hidden) items.push({ id: newSchedId(), type: 'hide', jobId: cur.jobId, status: '', note: '', property: '', withWorkers: '', linkId: '', date: ds, worker, sort: 0, createdBy: officeUserInitials() });
+  };
+  const pairs = Math.min(removed.length, added.length);
+  for (let i = 0; i < pairs; i++) {
+    const slot = slots.find(x => x.date === removed[i]);
+    const group = slot.linkId ? schedule.filter(x => x.linkId === slot.linkId && x.date === slot.date) : [slot];
+    group.forEach(x => {
+      previous.push(schedPlainItem(x));
+      items.push({ ...schedPlainItem(x), date: added[i], sort: nextSort(x.worker, added[i]), updatedBy: officeUserInitials() });
+      hideIfLogged(x.worker, removed[i]);
+    });
+  }
+  added.slice(pairs).forEach(ds => {
+    items.push({ ...schedPlainItem(cur), id: newSchedId(), date: ds, linkId: '', withWorkers: '', sort: nextSort(cur.worker, ds), createdBy: officeUserInitials(), updatedBy: '' });
+  });
+  removed.slice(pairs).forEach(ds => {
+    const slot = slots.find(x => x.date === ds);
+    deleteIds.push(slot.id);
+    hideIfLogged(cur.worker, ds);
+    // A meet-up partner keeps their slot, without the link to this worker
+    const others = slot.linkId ? schedule.filter(x => x.linkId === slot.linkId && x.date === slot.date && x.id !== slot.id) : [];
+    const remaining = others.map(x => x.worker);
+    others.forEach(x => {
+      previous.push(schedPlainItem(x));
+      items.push(schedPlainItem({ ...x, withWorkers: remaining.length > 1 ? schedOthersOf(remaining, x.worker) : '', linkId: remaining.length > 1 ? x.linkId : '', updatedBy: officeUserInitials() }));
+    });
+  });
+  closeSchedModal();
+  schedCommit(items, previous, deleteIds);
+  setSyncStatus('office', 'synced', cur.jobId + ' now on ' + want.map(dayName).join(', '));
 }
 
 // Hand one day's slot to another worker (someone is off and a colleague covers it)
