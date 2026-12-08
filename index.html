@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<!-- BUILD MARKER: NB-176.7 (Live: request timer for Admin only; background WO creation; Full Schedule; backup copy after 5s; safe resends) -->
+<!-- BUILD MARKER: NB-176.8 (Live: raise WO from the schedule in the background; area locks (server); Admin request timer; background WO creation; Full Schedule; safe resends) -->
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Timesheet App</title>
@@ -1002,6 +1002,7 @@ label.sched-with-check { display: inline-flex; align-items: center; gap: 8px; ma
 
       <!-- Schedule tab -->
       <div id="office-tab-schedule">
+        <div class="wo-outbox"></div>
         <div class="sched-switch"><button class="on" onclick="switchOfficeTab('schedule')">Schedule</button><button class="" onclick="switchOfficeTab('weekendcover')">Weekend Cover</button></div>
         <div class="card">
           <div class="row-between card-header" style="flex-wrap:wrap;gap:10px;">
@@ -7617,6 +7618,7 @@ function setScheduleFromData(data) {
       schedule.forEach(x => { if (x.date < sFrom && !ids.has(x.id) && !schedPendingDeletes.has(x.id) && !schedRecentDeletes.has(x.id)) server.push(x); });
     }
     schedule = server;
+    try { woAwaitInject(); } catch (e) {}
   }
   if (Array.isArray(data.scheduleStatuses)) scheduleStatuses = data.scheduleStatuses;
   if (Array.isArray(data.teamSchedule)) { teamSchedule = data.teamSchedule; teamScheduleWorkers = data.teamScheduleWorkers || []; }
@@ -7725,6 +7727,7 @@ function addRaisedToSchedule(date, worker, jobId, property) {
 // Normalised view of a job slot, whether it points at a WO or a recurring job (RWO).
 // For recurring jobs the location comes from the slot itself.
 function schedSlotJob(it) {
+  if (it._awaitWO) return { id: '', property: it._woProp || '', description: it._woDesc || '', priority: '', open: true, recurring: false, job: null };
   const j = jobs.find(x => String(x.id) === String(it.jobId));
   if (j) return { id: j.id, property: j.property || '', description: j.description || '', priority: j.priority || '', open: !!j.open, recurring: false, job: j };
   const rj = recurringJobs.find(x => String(x.id) === String(it.jobId));
@@ -7878,7 +7881,7 @@ function svJobCard(it, ds, worker, dayHrs, jobTotals, clickAttr, weekDone) {
   const awaiting = j && jobPending(j), done = j && !j.open && !awaiting;
   const unclosed = !!weekDone && !!j && j.open;
   const rDone = !!weekDone && !!sj && !!sj.recurring;
-  const state = done ? '<span class="sv-state done">✓ Completed</span>' : awaiting ? '<span class="sv-state awaiting">Awaiting sign-off</span>' : unclosed ? '<span class="sv-state unclosed" title="This worker has completed their hours for the week but this WO is still open">Not closed</span>' : rDone ? '<span class="sv-state rdone" title="This worker has completed their hours for the week">Week done</span>' : '';
+  const state = it._awaitWO ? '<span class="sv-state awaiting"><span class="wo-ob-spin"></span>Creating WO…</span>' : done ? '<span class="sv-state done">✓ Completed</span>' : awaiting ? '<span class="sv-state awaiting">Awaiting sign-off</span>' : unclosed ? '<span class="sv-state unclosed" title="This worker has completed their hours for the week but this WO is still open">Not closed</span>' : rDone ? '<span class="sv-state rdone" title="This worker has completed their hours for the week">Week done</span>' : '';
   const sub = `${sj && sj.property ? `<span>${escWO(it.jobId)}</span>` : ''}${sj && sj.recurring ? '<span class="rj-tag">Recurring</span>' : ''}${j && j.priority ? `<span class="prio prio-${escWO(j.priority)}">${escWO(j.priority)}</span>` : ''}${state}`;
   return `<div class="sched-item sv-card${it._pending ? ' sched-pending' : ''}${overCls}${done ? ' sv-done' : awaiting ? ' sv-awaiting' : unclosed ? ' sv-unclosed' : rDone ? ' sv-rdone' : ''}"${clickAttr || ''}>
     <div class="sv-top"><span class="sv-prop">${escWO(main)}</span>${logged ? `<span class="wk-logged-pill">${fmtHrs(logged)}h</span>` : '<span class="sv-nolog">—</span>'}</div>
@@ -7959,7 +7962,7 @@ function schedRaiseWO() {
   document.getElementById('sched-wo-modal').scrollTop = 0;
 }
 
-function schedRaiseWOBack(newId) {
+function schedRaiseWOBack(newId, pend) {
   if (!schedWOReturn) return;
   const ret = schedWOReturn;
   schedWOReturn = null;
@@ -7971,16 +7974,26 @@ function schedRaiseWOBack(newId) {
   document.getElementById('sched-wo-modal').style.display = 'none';
   if (!schedModalState) return;
   document.getElementById('sched-modal').style.display = 'flex';
-  if (!newId) return;
+  if (!newId && !pend) return;
   const sel = document.getElementById('sched-item');
   const keep = sel.value;
   fillSchedItemSelect(ret.worker);
+  if (pend) {
+    const o = document.createElement('option');
+    o.value = 'pend:' + pend.key;
+    o.textContent = woPendLabel(pend);
+    sel.insertBefore(o, sel.firstElementChild ? sel.firstElementChild.nextSibling : null);
+    sel.value = o.value;
+    ssRefresh('sched-item');
+    schedItemChanged();
+    return;
+  }
   const val = 'job:' + newId;
   if (!Array.from(sel.options).some(o => o.value === val)) {
     const j = jobs.find(x => x.id === newId);
     const o = document.createElement('option'); o.value = val;
     o.textContent = newId + ' · ' + (j ? propLabel(j.property, 40) : '') + ' (not assigned to ' + ret.worker + ')';
-    sel.insertBefore(o, sel.options[1] || null);
+    sel.insertBefore(o, sel.firstElementChild ? sel.firstElementChild.nextSibling : null);
   }
   sel.value = val || keep;
   ssRefresh('sched-item');
@@ -8005,7 +8018,7 @@ function schedWithToggled() {
 
 function schedItemChanged() {
   const val = document.getElementById('sched-item').value;
-  document.getElementById('sched-with-wrap').style.display = val.indexOf('job:') === 0 && !(schedModalState && schedModalState.weekend) ? '' : 'none';
+  document.getElementById('sched-with-wrap').style.display = (val.indexOf('job:') === 0 || val.indexOf('pend:') === 0) && !(schedModalState && schedModalState.weekend) ? '' : 'none';
   const ref = val.indexOf('job:') === 0 ? val.slice(4) : '';
   if (ref && isRecurringJobId(ref)) { rjPropShow('sched-rj-prop'); applyRjDefault('sched-rj-prop', ref); }
   else rjPropHide('sched-rj-prop');
@@ -8026,6 +8039,7 @@ function renderSchedChips(elId, options, selected) {
 }
 
 function openSchedModal(itemId, date, worker) {
+  if (itemId && schedule.some(x => x.id === itemId && x._awaitWO)) { alert('This slot is waiting for its new work order number. It is saved as soon as the number arrives, then it can be changed.'); return; }
   const lockedItem = itemId && schedule.find(x => x.id === itemId && x.type === 'status' && x.status === WEEKEND_COVER_STATUS);
   if (lockedItem) { switchOfficeTab('weekendcover'); return; }
   const forItem = itemId ? (schedule.find(x => x.id === itemId) || {}) : null;
@@ -8090,7 +8104,7 @@ function closeSchedModal() {
 
 function newLinkId() { return 'lk' + Date.now() + Math.random().toString(36).slice(2, 7); }
 function schedOthersOf(members, me) { return members.filter(n => n !== me).join(', '); }
-function schedPlainItem(x) { const c = { ...x }; delete c._pending; delete c.stamp; return c; }
+function schedPlainItem(x) { const c = { ...x }; delete c._pending; delete c.stamp; delete c._awaitWO; delete c._woProp; delete c._woDesc; return c; }
 
 // ── Move an unfinished job slot into the following week ─────────
 function schedJobUnfinished(it) {
@@ -8255,8 +8269,17 @@ function saveSchedModal() {
   const val = document.getElementById('sched-item').value;
   const note = document.getElementById('sched-note').value.trim();
   if (!val) { alert('Select a work order, status or free text'); return; }
-  const type = val.split(':')[0];
-  const ref = val.slice(type.length + 1);
+  let type = val.split(':')[0];
+  let ref = val.slice(type.length + 1);
+  // A WO still being created: use its number if it has one, otherwise save the slot once it arrives
+  let awaitEntry = null;
+  if (type === 'pend') {
+    const doneId = woCreatedKeys[ref];
+    const entry = woOutbox.find(x => x.key === ref);
+    if (doneId) { type = 'job'; ref = doneId; }
+    else if (!entry || entry.state === 'failed') { alert('That work order was not created, so the slot cannot be saved. Reopen it from the list at the top of the page.'); return; }
+    else { awaitEntry = entry; type = 'job'; ref = ''; }
+  }
   if (type === 'note' && !note) { alert('Enter the text for this slot'); return; }
   const isRecurring = type === 'job' && isRecurringJobId(ref);
   const property = isRecurring ? rjPropGetValue('sched-rj-prop') : '';
@@ -8271,7 +8294,7 @@ function saveSchedModal() {
   const items = [], previous = [];
   let deleteIds = [];
   // An unlinked slot for the same job that the other worker already has that day is reused, not duplicated
-  const findExisting = (date, name) => type === 'job' ? schedule.find(x => x.date === date && x.worker === name && x.type === 'job' && String(x.jobId) === String(ref) && !x.linkId) : null;
+  const findExisting = (date, name) => type === 'job' && !awaitEntry ? schedule.find(x => x.date === date && x.worker === name && x.type === 'job' && String(x.jobId) === String(ref) && !x.linkId) : null;
   const putSlot = (slot, date, name, members, linkId, sort) => {
     const fields = { ...base, date, worker: name, withWorkers: members.length > 1 ? schedOthersOf(members, name) : '', linkId };
     if (slot) { previous.push({ ...slot }); items.push(schedPlainItem({ ...slot, ...fields, updatedBy: me })); }
@@ -8305,6 +8328,7 @@ function saveSchedModal() {
     });
   }
   closeSchedModal();
+  if (awaitEntry) { woAwaitSlots(awaitEntry, items, previous, deleteIds); return; }
   schedCommit(items, previous, deleteIds);
 }
 
@@ -9966,25 +9990,14 @@ async function createWorkOrder() {
     }
     return;
   }
-  // Raised from a schedule slot: wait for the number, it goes straight back there
+  // Raised from a schedule slot: back to the slot straight away, the WO is created in the background
   if (schedWOReturn) {
-    isCreatingWO = true;
-    btn.disabled = true; btn.textContent = 'Creating...';
-    setSyncStatus('office', 'pending', 'Creating work order...');
-    const sig = JSON.stringify(job);
-    if (!woRequest || woRequest.sig !== sig) woRequest = { sig, key: oneOffKey('wo') };
-    try {
-      const result = await api('createJob', { job: { ...job, requestKey: woRequest.key } });
-      woRequest = null;
-      const created = woApplyCreated(result, job);
-      schedRaiseWOBack(created.id);
-    } catch (err) {
-      setSyncStatus('office', 'error', 'Work order not created');
-      alert('Could not create the work order: ' + (err.message || err));
-    } finally {
-      isCreatingWO = false;
-      btn.disabled = false; btn.textContent = 'Create work order';
-    }
+    const entry = { key: oneOffKey('wo'), job, state: 'waiting', at: Date.now(), forSched: true };
+    woOutbox.push(entry);
+    woOutboxSave();
+    woOutboxRender();
+    schedRaiseWOBack(null, entry);
+    woOutboxPump();
     return;
   }
   // Everything else: the form is free straight away and the WO is created in the background
@@ -10041,6 +10054,8 @@ async function woOutboxPump() {
         const result = await api('createJob', { job: { ...next.job, requestKey: next.key } });
         const created = woApplyCreated(result, next.job);
         next.state = 'done'; next.id = created.id;
+        woCreatedKeys[next.key] = created.id;
+        if (next.forSched) woSchedCreated(next);
         woOutboxSave();
         woOutboxRender();
         const done = next;
@@ -10054,6 +10069,7 @@ async function woOutboxPump() {
           break;
         }
         next.state = 'failed'; next.error = err.message || String(err);
+        if (next.forSched) woSchedFailed(next);
         woOutboxSave();
         setSyncStatus('office', 'error', 'A work order was not created');
       }
@@ -10064,6 +10080,60 @@ async function woOutboxPump() {
     woOutboxRender();
   }
 }
+// ── Schedule slots waiting for a WO raised from them ──
+const woCreatedKeys = {};
+function woPendLabel(entry) {
+  return 'New WO (creating…) · ' + propLabel(entry.job.property, 40) + (entry.job.description ? ' · ' + String(entry.job.description).slice(0, 50) : '');
+}
+function woAwaitMark(entry, it) { return { ...it, _pending: true, _awaitWO: entry.key, _woProp: entry.job.property, _woDesc: entry.job.description }; }
+function woAwaitSlots(entry, items, previous, deleteIds) {
+  entry.schedWait = { items: items.map(schedPlainItem), previous, deleteIds, removed: schedule.filter(x => deleteIds.includes(x.id)) };
+  woOutboxSave();
+  schedule = schedule.filter(x => !deleteIds.includes(x.id));
+  items.forEach(it => {
+    const i = schedule.findIndex(x => x.id === it.id);
+    if (i > -1) schedule[i] = woAwaitMark(entry, it); else schedule.push(woAwaitMark(entry, it));
+  });
+  renderScheduleGrid();
+  if (entry.id) woSchedCreated(entry);
+}
+function woAwaitInject() {
+  woOutbox.forEach(entry => {
+    if (!entry.schedWait || entry.id) return;
+    const w = entry.schedWait;
+    schedule = schedule.filter(x => !w.deleteIds.includes(x.id));
+    w.items.forEach(it => { if (!schedule.some(x => x.id === it.id && x._awaitWO)) { schedule = schedule.filter(x => x.id !== it.id); schedule.push(woAwaitMark(entry, it)); } });
+  });
+}
+function woSchedCreated(entry) {
+  const sel = document.getElementById('sched-item');
+  const opt = sel && Array.from(sel.options).find(o => o.value === 'pend:' + entry.key);
+  if (opt) {
+    opt.value = 'job:' + entry.id;
+    opt.textContent = entry.id + ' · ' + propLabel(entry.job.property, 40) + (entry.job.description ? ' · ' + String(entry.job.description).slice(0, 50) : '');
+    ssRefresh('sched-item');
+  }
+  const w = entry.schedWait;
+  if (!w) return;
+  entry.schedWait = null;
+  woOutboxSave();
+  const items = w.items.map(it => ({ ...it, jobId: entry.id }));
+  schedule = schedule.filter(x => x._awaitWO !== entry.key);
+  schedCommit(items, w.previous, w.deleteIds);
+}
+function woSchedFailed(entry) {
+  const sel = document.getElementById('sched-item');
+  const opt = sel && Array.from(sel.options).find(o => o.value === 'pend:' + entry.key);
+  if (opt) { opt.textContent = 'New WO not created: ' + (entry.error || ''); ssRefresh('sched-item'); }
+  const w = entry.schedWait;
+  if (!w) return;
+  entry.schedWait = null;
+  schedule = schedule.filter(x => x._awaitWO !== entry.key);
+  w.previous.concat(w.removed).forEach(p => { schedule = schedule.filter(x => x.id !== p.id); schedule.push({ ...p, _pending: false }); });
+  if (document.getElementById('office-tab-schedule').style.display === 'block') renderScheduleGrid();
+  alert('A work order raised from the schedule was not created, so its slot was not saved:\n\n' + (entry.error || '') + '\n\nReopen it from the list at the top of the page.');
+}
+
 function woOutboxReopen(key) {
   const x = woOutbox.find(o => o.key === key);
   if (!x) return;
