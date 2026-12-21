@@ -1,10 +1,10 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<!-- BUILD MARKER: NB-228 (Admin: add or edit time entries against any job, closed and inactive recurring included) -->
+<!-- BUILD MARKER: NB-227 (Live major update: forms, overtime categories and exports, weekend occupied, jobs export, location cost centres; materials on close held back) -->
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>TEST · Timesheet App</title>
+<title>Timesheet App</title>
 <link rel="manifest" href="manifest.json">
 <meta name="theme-color" content="#111111">
 <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
@@ -842,8 +842,6 @@ body.ss-lifting { padding-bottom: 75vh; }
 </style>
 </head>
 <body>
-<script>window.REQ_TIMER_ALWAYS = true; window.ASK_MATERIALS = true;</script>
-<div style="background:#b42318;color:#fff;text-align:center;font:600 12px/1 system-ui,sans-serif;letter-spacing:.08em;padding:6px 8px;">TEST ENVIRONMENT — not the live app</div>
 <div class="app">
 
   <!-- ── CONFIG BANNER ── -->
@@ -1873,7 +1871,7 @@ body.ss-lifting { padding-bottom: 75vh; }
 <script>
 // ══════════════════════════════════════════════════════════════════
 // ══════════════════════════════════════════════════════════════════
-const SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbzL_wvaX3m6U0VpzXTRZQyR1QxIT41o7v9OOkmzQyMHl4G2eYqEszwyEMyZNtx6I8z7jg/exec';
+const SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbxL73QMDHEOfFWXA-vXKGR_Bg0gujqAczHTA5dHutOqk3LzsR0gqOHOcibSBSNRjJlzFg/exec';
 const POLL_INTERVAL_MS = 60000;
 // ══════════════════════════════════════════════════════════════════
 
@@ -5982,14 +5980,12 @@ function renderOfficeEntries_() {
                       const openJobs = jobs.filter(j => j.open || j.id === e.jobId);
                       const assigned = openJobs.filter(j => expandAssignedTo(j.assignedTo).includes(e.worker));
                       const others   = openJobs.filter(j => !expandAssignedTo(j.assignedTo).includes(e.worker));
-                      const closed   = adminClosedJobs().filter(j => j.id !== e.jobId);
-                      const recurr   = recurringJobs.filter(j => isAdminUser() || j.active !== false && j.active !== 'FALSE' || j.id === e.jobId);
+                      const recurr   = recurringJobs.filter(j => j.active !== false && j.active !== 'FALSE' || j.id === e.jobId);
                       const absTypes = absenceTypes.filter(a => a.active !== false && a.active !== 'FALSE');
                       const fmt = j => `<option value="${j.id}" ${j.id === e.jobId ? 'selected' : ''}>${j.id} · ${propLabel(j.property || j.name || '') ? propLabel(j.property || j.name || '') + ' · ' : ''}${(j.description || j.name || '').slice(0,100)}</option>`;
                       let html = '';
                       if (assigned.length) html += `<optgroup label="Assigned Jobs">${assigned.map(fmt).join('')}</optgroup>`;
                       if (others.length)   html += `<optgroup label="Other Jobs">${others.map(fmt).join('')}</optgroup>`;
-                      if (closed.length)   html += `<optgroup label="Closed Jobs">${closed.map(fmt).join('')}</optgroup>`;
                       if (recurr.length)   html += `<optgroup label="Recurring Jobs">${recurr.map(fmt).join('')}</optgroup>`;
                       if (absTypes.length) html += `<optgroup label="Absence / Leave">${absTypes.map(fmt).join('')}</optgroup>`;
                       return withCurrentJobOption(html, e);
@@ -6445,12 +6441,6 @@ async function submitMultiAddEntries() {
   }
 }
 
-// Admin can log time against any job, closed ones included, as a backup when a worker missed their hours
-function adminClosedJobs() {
-  if (!isAdminUser()) return [];
-  return jobs.filter(j => !j.open).sort((a, b) => (parseInt(String(b.id).replace(/\D/g, ''), 10) || 0) - (parseInt(String(a.id).replace(/\D/g, ''), 10) || 0));
-}
-
 function populateOfficeEntryJobDropdown() {
   const selectedWorker = document.getElementById('oae-worker').value;
   const jobSel = document.getElementById('oae-job');
@@ -6466,9 +6456,7 @@ function populateOfficeEntryJobDropdown() {
   let html = '<option value="">Select a job...</option>';
   if (assigned.length) html += `<optgroup label="Assigned Jobs">${assigned.map(fmt).join('')}</optgroup>`;
   if (others.length)   html += `<optgroup label="Other Jobs">${others.map(fmt).join('')}</optgroup>`;
-  const closed = adminClosedJobs();
-  if (closed.length)   html += `<optgroup label="Closed Jobs">${closed.map(fmt).join('')}</optgroup>`;
-  const activeRecurring2 = recurringJobs.filter(j => isAdminUser() || j.active !== false && j.active !== 'FALSE');
+  const activeRecurring2 = recurringJobs.filter(j => j.active !== false && j.active !== 'FALSE');
   if (activeRecurring2.length) html += `<optgroup label="Recurring Jobs">${activeRecurring2.map(fmt).join('')}</optgroup>`;
   const activeAbsTypes = absenceTypes.filter(a => a.active !== false && a.active !== 'FALSE');
   if (activeAbsTypes.length) html += `<optgroup label="Absence / Leave">${activeAbsTypes.map(a => `<option value="${a.id}">${a.id} · ${a.name}</option>`).join('')}</optgroup>`;
