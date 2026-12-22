@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<!-- BUILD MARKER: NB-228 (Live major update: forms, overtime categories and exports, weekend occupied, jobs export, location cost centres, admin time on any job; materials on close held back) -->
+<!-- BUILD MARKER: NB-230 (Office raised tag; absence statuses on the schedule fill the day; materials on close held back) -->
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Timesheet App</title>
@@ -4423,6 +4423,20 @@ async function submitAllowance(worker, jobId, date, comments, propCid, officeBy)
 
 // ── Amendment serialisation ───────────────────────────────────────
 
+// The first note on an entry the office made is how it was created, not a change to it
+const SCHEDULE_ENTRY_NOTE = 'Added from schedule';
+const ENTRY_CREATED_NOTES = ['Created by Office', 'Created via Multi-Add Entries', SCHEDULE_ENTRY_NOTE];
+function entryRealAmendments(e) {
+  const a = e.amendments || [];
+  return a.length && ENTRY_CREATED_NOTES.includes(a[0].note) ? a.slice(1) : a;
+}
+function entryOriginTag(e) {
+  const a = e.amendments || [];
+  if (entryRealAmendments(e).length) return '<span class="badge-amended-sm">Amended</span>';
+  if (!a.length) return '';
+  return '<span class="badge-amended-sm" style="background:var(--color-background-info);color:var(--color-text-info);">' + (a[0].note === SCHEDULE_ENTRY_NOTE ? 'From schedule' : 'Office raised') + '</span>';
+}
+
 function amendmentsToString(amendments) {
   if (!amendments || !amendments.length) return '';
   return amendments.map(a => {
@@ -4693,7 +4707,7 @@ function renderWeek(wc) {
         </td>` : ''}
         <td style="padding:5px 10px;border-right:0.5px solid var(--color-border-tertiary);font-size:12px;vertical-align:middle;width:90px;overflow:hidden;">
           <div style="font-weight:600;">${e.jobId}</div>
-          ${amended && !e.isOvertime ? `<span class="badge-amended-sm">Amended</span>` : ''}
+          ${!e.isOvertime ? entryOriginTag(e) : ''}
           ${isPending ? `<span class="badge-amended-sm" style="background:var(--color-background-info);color:var(--color-text-info);">Pending</span>` : ''}
           ${e.isOvertime ? `<span class="badge-amended-sm" style="background:var(--color-background-success);color:var(--color-text-success);">⏱ Overtime</span>` : ''}
           ${formTagWorker(e)}
@@ -4708,7 +4722,7 @@ function renderWeek(wc) {
         <td style="padding:5px 10px;border-right:0.5px solid var(--color-border-tertiary);font-size:12px;font-style:italic;color:var(--color-text-secondary);vertical-align:middle;width:220px;overflow:hidden;word-wrap:break-word;">
           ${e.overtimeStart ? `<span style="font-style:normal;font-weight:500;color:var(--color-text-success);">${e.overtimeStart} – ${e.overtimeEnd}</span> ` : ''}
           ${e.comments || ''}
-          ${amended ? `<div class="audit-log-sm" style="font-style:normal;">${lastAmend.note === 'Created by Office' ? 'Created by' : e.isOvertime ? 'Approved by' : 'Amended by'} ${lastAmend.by} · ${lastAmend.at}${e.isOvertime && lastAmend.note && lastAmend.note.includes('): ') ? `<span style="font-style:italic;"> — ${lastAmend.note.slice(lastAmend.note.indexOf('): ') + 3)}</span>` : ''}</div>` : ''}
+          ${amended ? `<div class="audit-log-sm" style="font-style:normal;">${ENTRY_CREATED_NOTES.includes(lastAmend.note) ? (lastAmend.note === SCHEDULE_ENTRY_NOTE ? 'Added from schedule by' : 'Created by') : e.isOvertime ? 'Approved by' : 'Amended by'} ${lastAmend.by} · ${lastAmend.at}${e.isOvertime && lastAmend.note && lastAmend.note.includes('): ') ? `<span style="font-style:italic;"> — ${lastAmend.note.slice(lastAmend.note.indexOf('): ') + 3)}</span>` : ''}</div>` : ''}
         </td>
         <td style="padding:4px 8px;text-align:right;vertical-align:middle;width:110px;white-space:nowrap;">
           ${isLocked ? '' : `<button class="btn btn-sm" onclick="toggleEditWeek('${e.id}')">Edit</button>
@@ -5945,7 +5959,7 @@ function renderOfficeEntries_() {
           <td style="padding:5px 10px;border-right:0.5px solid var(--color-border-tertiary);${idx === 0 ? '' : 'border-left:0.5px solid var(--color-border-tertiary);'}font-size:12px;vertical-align:middle;width:90px;overflow:hidden;">
             <div style="font-weight:600;">${e.jobId}</div>
             ${ppmChip(e, false)}
-            ${amended && !e.isOvertime ? `<span class="badge-amended-sm">Amended</span>` : ''}
+            ${!e.isOvertime ? entryOriginTag(e) : ''}
             ${isPending ? `<span class="badge-amended-sm" style="background:var(--color-background-info);color:var(--color-text-info);">Pending</span>` : ''}
             ${hasPendingOT ? `<span class="badge-amended-sm" style="background:#fff3cd;color:#856404;">⏱ OT Pending</span>` : ''}
             ${e.isOvertime ? `<span class="badge-amended-sm" style="background:var(--color-background-success);color:var(--color-text-success);">⏱ Overtime</span>` : ''}
@@ -5962,7 +5976,7 @@ function renderOfficeEntries_() {
           </td>
           <td style="padding:5px 10px;border-right:0.5px solid var(--color-border-tertiary);font-size:12px;font-style:italic;color:var(--color-text-secondary);vertical-align:middle;width:200px;overflow:hidden;word-wrap:break-word;">
             ${e.isOvertime && e.overtimeStart ? `<span style="font-style:normal;font-weight:500;color:var(--color-text-success);">${e.overtimeStart} – ${e.overtimeEnd}</span> ` : ''}${e.comments || ''}
-            ${amended ? `<div class="audit-log-sm" style="font-style:normal;">${lastAmend.note === 'Created by Office' ? 'Created by' : e.isOvertime ? 'Approved by' : 'Amended by'} ${lastAmend.by} · ${lastAmend.at}${e.isOvertime && lastAmend.note && lastAmend.note.includes('): ') ? `<span style="font-style:italic;"> — ${lastAmend.note.slice(lastAmend.note.indexOf('): ') + 3)}</span>` : ''}</div>` : ''}
+            ${amended ? `<div class="audit-log-sm" style="font-style:normal;">${ENTRY_CREATED_NOTES.includes(lastAmend.note) ? (lastAmend.note === SCHEDULE_ENTRY_NOTE ? 'Added from schedule by' : 'Created by') : e.isOvertime ? 'Approved by' : 'Amended by'} ${lastAmend.by} · ${lastAmend.at}${e.isOvertime && lastAmend.note && lastAmend.note.includes('): ') ? `<span style="font-style:italic;"> — ${lastAmend.note.slice(lastAmend.note.indexOf('): ') + 3)}</span>` : ''}</div>` : ''}
           </td>
           <td style="padding:4px 8px;text-align:right;vertical-align:middle;width:110px;white-space:nowrap;">
             <button class="btn btn-sm" onclick="toggleEditOfficeEntries('${e.id}')">Edit</button>
@@ -8162,7 +8176,7 @@ async function exportCSV() {
       e.comments || '',
       job ? (job.reportedDate || '') : '',
       job ? (job.assignedTo || '') : '',
-      last ? 'Yes' : 'No', e.amendments ? e.amendments.length : 0,
+      entryRealAmendments(e).length ? 'Yes' : 'No', entryRealAmendments(e).length,
       last ? last.by : '', last ? last.at : '', last ? last.note : ''
     ];
     const toCsvRow = fields => fields.map(v => '"' + String(v).replace(/"/g, '""') + '"').join(',');
@@ -9459,6 +9473,12 @@ function schedItemsFor(date, worker) {
 function schedRaisedFor(date, worker) {
   // 'hide' rows mark jobs the office removed from the schedule even though hours were logged
   const planned = new Set(schedule.filter(x => x.date === date && x.worker === worker && (x.type === 'job' || x.type === 'hide')).map(x => String(x.jobId)));
+  // an absence logged on a day the schedule already shows that absence (Holiday, Sick...) isn't off-schedule
+  const key = v => String(v || '').trim().toLowerCase().replace(/[_\s]+/g, ' ');
+  schedule.filter(x => x.date === date && x.worker === worker && x.type === 'status').forEach(x => {
+    const abs = absenceTypes.find(a => key(a.id) === key(x.status) || key(a.name) === key(x.status));
+    if (abs) planned.add(String(abs.id));
+  });
   const map = new Map();
   entries.forEach(e => {
     if (String(e.worker || '').trim() !== worker || normaliseDate(e.date) !== date) return;
@@ -10059,6 +10079,25 @@ function schedMoveTo(newDate) {
   setSyncStatus('office', 'synced', cur.jobId + ' moved to ' + fmtUKDate(newDate));
 }
 
+// Holiday, Sick and other absence statuses on the schedule add or remove the day's entry on the server
+function applyScheduleAbsenceEntries(res) {
+  if (!res) return;
+  const added = res.entriesAdded || [], removed = (res.entriesRemoved || []).map(String);
+  if (!added.length && !removed.length) return;
+  removed.forEach(id => recentEntryDeletes.set(id, Date.now()));
+  entries = entries.filter(e => !removed.includes(String(e.id)));
+  added.forEach(a => {
+    recentEntryDeletes.delete(String(a.id));
+    if (entries.some(e => String(e.id) === String(a.id))) return;
+    const e = { ...a, amendments: amendmentsFromString(String(a.amendments || '')), isOvertime: false };
+    entries.push(e); trackRecentEntry(e);
+  });
+  localStorage.setItem('entries', JSON.stringify(entries));
+  const et = document.getElementById('office-tab-entries');
+  if (et && et.style.display === 'block') renderOfficeEntries();
+  setSyncStatus('office', 'synced', [added.length ? added.length + ' absence entr' + (added.length === 1 ? 'y' : 'ies') + ' added' : '', removed.length ? removed.length + ' removed' : ''].filter(Boolean).join(', ') + ' from the schedule');
+}
+
 // Optimistically shows the items, then saves them (and removes deleteIds) in the background.
 function schedCommit(items, previous, deleteIds) {
   deleteIds = deleteIds || [];
@@ -10075,6 +10114,7 @@ function schedCommit(items, previous, deleteIds) {
   if (items.length) schedEnqueue(async () => {
     const payload = items.map(x => ({ ...schedPlainItem(x), stamp }));
     const result = await api('saveScheduleItems', { items: payload, performedBy: officeUserName() });
+    applyScheduleAbsenceEntries(result);
     noteSchedSaved((result.items && result.items.length) ? result.items.map(it => ({ ...(payload.find(x => x.id === it.id) || {}), ...it })) : payload);
     (result.items || []).forEach(it => {
       const i = schedule.findIndex(x => x.id === it.id);
@@ -10092,7 +10132,7 @@ function schedCommit(items, previous, deleteIds) {
     const removed = removedLocal.find(x => x.id === id);
     schedEnqueue(async () => {
       try {
-        await api('deleteScheduleItem', { id, performedBy: officeUserName() });
+        applyScheduleAbsenceEntries(await api('deleteScheduleItem', { id, performedBy: officeUserName() }));
         schedRecentDeletes.set(id, Date.now());
         schedRecentSaves = schedRecentSaves.filter(r => r.item.id !== id);
       } catch (err) {
