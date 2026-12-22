@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<!-- BUILD MARKER: NB-230 (Office raised tag; absence statuses on the schedule fill the day; materials on close held back) -->
+<!-- BUILD MARKER: NB-231 (Office raised tag; absence statuses fill the day; holiday hours left out of schedule totals; materials on close held back) -->
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Timesheet App</title>
@@ -8464,6 +8464,11 @@ async function deleteOTRequest(id) {
 
 const NTFY_SERVER = 'https://ntfy.sh';
 const NON_WORKING_STATUSES = ['Holiday', 'Bank Holiday', 'Festive Closure'];
+// On a holiday or closure day the target is 0, so absence entries that day (Holiday...) don't count towards the schedule totals either
+function schedCountedHours(worker, ds, offDay) {
+  return entries.filter(e => String(e.worker || '').trim() === worker && normaliseDate(e.date) === ds && !(offDay && absenceTypes.some(a => String(a.id) === String(e.jobId))))
+    .reduce((t, e) => t + (parseFloat(e.hours) || 0), 0);
+}
 let ntfyTopicPrefix = (() => { try { return localStorage.getItem('ntfyTopicPrefix') || ''; } catch (e) { return ''; } })();
 let ntfyQueue = (() => { try { return JSON.parse(localStorage.getItem('ntfyQueue') || '[]'); } catch (e) { return []; } })();
 let ntfyFlushing = false;
@@ -9638,11 +9643,11 @@ function renderScheduleInto(o) {
 // (their daily hours on each weekday that isn't a holiday / closure).
 function svWeekComplete(worker, days) {
   let logged = 0, target = 0;
-  const set = new Set(days.map(localDateStr));
-  entries.forEach(e => { if (String(e.worker || '').trim() === worker && set.has(normaliseDate(e.date))) logged += parseFloat(e.hours) || 0; });
   days.forEach(d => {
+    const ds = localDateStr(d);
+    const off = schedItemsFor(ds, worker).some(x => x.type === 'status' && NON_WORKING_STATUSES.includes(x.status));
+    logged += schedCountedHours(worker, ds, off);
     if (d.getDay() < 1 || d.getDay() > 5) return;
-    const off = schedItemsFor(localDateStr(d), worker).some(x => x.type === 'status' && NON_WORKING_STATUSES.includes(x.status));
     if (!off) target += workerDailyHours(worker);
   });
   return target > 0 && logged >= target;
@@ -9689,9 +9694,9 @@ function svRaisedCard(r, attrs, weekDone) {
 
 // Day total for one worker, matched to their daily hours the same way as My Week
 function svDayTotal(d, ds, worker, items, today, weekTotals) {
-  const logged = entries.filter(e => String(e.worker || '').trim() === worker && normaliseDate(e.date) === ds).reduce((t, e) => t + (parseFloat(e.hours) || 0), 0);
   const weekday = d.getDay() >= 1 && d.getDay() <= 5;
   const offDay = items.some(x => x.type === 'status' && NON_WORKING_STATUSES.includes(x.status));
+  const logged = schedCountedHours(worker, ds, offDay);
   const useTarget = weekday && !offDay;
   const target = useTarget ? workerDailyHours(worker) : 0;
   const wt = weekTotals[worker] || (weekTotals[worker] = { logged: 0, target: 0 });
@@ -10489,8 +10494,8 @@ function renderWorkerWeek() {
     const isToday = ds === today;
     rows += `<tbody class="wd-grp${isToday ? ' wd-today' : ''}">`;
     const dayEntries = entries.filter(e => e.worker === currentWorker && normaliseDate(e.date) === ds);
-    const dayTotal = dayEntries.reduce((t, e) => t + (parseFloat(e.hours) || 0), 0);
     const offDay = items.some(x => x.type === 'status' && NON_WORKING_STATUSES.includes(x.status));
+    const dayTotal = schedCountedHours(currentWorker, ds, offDay);
     const hasWork = items.some(x => x.type !== 'status' && x.type !== 'note');
     const raised = schedRaisedFor(ds, currentWorker);
     const showTotal = hasWork || raised.length > 0 || dayTotal > 0;
