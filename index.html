@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<!-- BUILD MARKER: NB-233 (Photos paperclip on My Week and office schedule; holiday hours out of schedule totals; materials on close held back) -->
+<!-- BUILD MARKER: NB-234 (Monthly Reports PDF; photos paperclips; materials on close held back) -->
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Timesheet App</title>
@@ -1109,6 +1109,7 @@ body.ss-lifting { padding-bottom: 75vh; }
         <button onclick="switchOfficeTab('overtime')" id="otab-overtime">Overtime</button>
         <button onclick="switchOfficeTab('weekapprovals')" id="otab-weekapprovals">Weekly Approvals</button>
         <button onclick="switchOfficeTab('ppm')" id="otab-ppm">Forms</button>
+        <button onclick="switchOfficeTab('reports')" id="otab-reports">Monthly Reports</button>
         <button onclick="switchOfficeTab('notifs')" id="otab-notifs">Notifications</button>
         <button onclick="switchOfficeTab('recurring')" id="otab-recurring">Recurring Jobs</button>
         <button onclick="switchOfficeTab('workers')" id="otab-workers">Workers</button>
@@ -1655,6 +1656,18 @@ body.ss-lifting { padding-bottom: 75vh; }
       </div>
 
       <!-- Week Approvals tab -->
+      <div id="office-tab-reports" style="display:none;">
+        <div class="card">
+          <div class="card-header"><p class="section-heading">Monthly Reports</p></div>
+          <p class="text-muted" style="font-size:13px;margin:0 0 12px;">One PDF for the month: each worker's timesheet for every week touching the month, then their overtime sheets for weeks with approved overtime.</p>
+          <div style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap;">
+            <div><label style="margin-top:0;">Month</label><input type="month" id="rep-month" style="max-width:200px;"></div>
+            <button class="btn btn-primary" id="rep-go" onclick="generateMonthlyReport()">Download PDF</button>
+          </div>
+          <p class="text-muted" id="rep-note" style="font-size:12px;margin:10px 0 0;"></p>
+        </div>
+      </div>
+
       <div id="office-tab-weekapprovals" style="display:none;">
         <div class="card">
           <div class="card-header"><p class="section-heading">✓ Weekly Approvals</p></div>
@@ -7170,7 +7183,7 @@ async function officeReviewOvertime(id, status) {
 
 function switchOfficeTab(tab) {
   if (tab === 'schedview') tab = 'schedule';
-  const tabs = ['wocreate','jobs','schedule','weekendcover','notifs','viewas','entries','absences','workers','locations','recurring','overtime','weekapprovals','ppm'];
+  const tabs = ['wocreate','jobs','schedule','weekendcover','notifs','viewas','entries','absences','workers','locations','recurring','overtime','weekapprovals','ppm','reports'];
   tabs.forEach(t => {
     const el = document.getElementById('office-tab-' + t);
     const btn = document.getElementById('otab-' + t);
@@ -7190,7 +7203,257 @@ function switchOfficeTab(tab) {
   if (tab === 'workers') loadOfficeUsers();
   if (tab === 'viewas') renderViewAsList();
   if (tab === 'ppm') renderPPMTab();
+  if (tab === 'reports') renderReportsTab();
   if (tab === 'recurring' && !editingRecurringId) rjFormSelect(document.getElementById('rj-ppm').value);
+}
+
+// ══════════════════════════════════════════════════════════════════
+//  MONTHLY REPORTS — one PDF: per worker, each week's timesheet then each week's overtime sheet
+// ══════════════════════════════════════════════════════════════════
+const REPORT_COMPANY = 'Fairbridge Management Services';
+
+function renderReportsTab() {
+  const m = document.getElementById('rep-month');
+  if (m && !m.value) { const d = new Date(); m.value = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); }
+}
+
+function reportWeeks(month) {
+  const [y, mo] = month.split('-').map(Number);
+  const first = new Date(y, mo - 1, 1), last = new Date(y, mo, 0);
+  const weeks = [];
+  for (let d = mondayOf(first); d <= last; d = addDaysLocal(d, 7)) weeks.push(d);
+  return weeks;
+}
+
+function reportLoadEntries(from) {
+  return new Promise(resolve => { if (!loadHistory(from, false, resolve)) resolve(); });
+}
+
+function repHrs(n) { return n ? String(Math.round(n * 100) / 100) : ''; }
+function repDate(ds) { return ds ? ds.slice(8, 10) + '/' + ds.slice(5, 7) + '/' + ds.slice(0, 4) : ''; }
+function repStamp(iso) { const d = iso ? new Date(iso) : null; return d && !isNaN(d) ? repDate(localDateStr(d)) : ''; }
+
+function repClose(jobId) {
+  if (recurringJobs.some(r => String(r.id) === String(jobId))) return 'ONG';
+  const j = jobs.find(x => String(x.id) === String(jobId));
+  if (!j) return '';
+  return j.open ? 'N' : 'Y';
+}
+
+function repSignoff(worker, wc) {
+  const s = getWeekSubmission(worker, wc);
+  const sub = s ? { by: worker, date: repStamp(s.submittedAt) } : { by: 'Not yet submitted', date: '' };
+  const ok = s && s.status === 'approved';
+  const appr = ok ? { by: s.reviewedBy || '', date: repStamp(s.reviewedAt) } : { by: s && s.status === 'rejected' ? 'Declined' : 'Not yet approved', date: '' };
+  return { sub, appr };
+}
+
+function repTimesheetRows(worker, days) {
+  const set = new Set(days);
+  const rows = new Map();
+  entries.filter(e => String(e.worker || '').trim() === worker && set.has(normaliseDate(e.date)) && !e.isOvertime && String(e.isOvertime).toUpperCase() !== 'TRUE')
+    .sort((a, b) => normaliseDate(a.date).localeCompare(normaliseDate(b.date)))
+    .forEach(e => {
+      const jid = String(e.jobId || '');
+      const abs = absenceTypes.find(a => String(a.id) === jid);
+      const rj = recurringJobs.find(r => String(r.id) === jid);
+      const j = jobs.find(x => String(x.id) === jid);
+      const prop = abs ? '' : rj ? (e.property || rj.property || '') : (j ? j.property : e.property) || '';
+      const key = jid + '|' + (rj ? prop : '');
+      let r = rows.get(key);
+      if (!r) {
+        r = { property: prop, jobId: abs ? '' : jid, close: abs ? '' : repClose(jid), desc: abs ? (abs.name || abs.id) : ((rj || j || {}).description || e.description || ''), hours: {} };
+        rows.set(key, r);
+      }
+      const ds = normaliseDate(e.date);
+      r.hours[ds] = (r.hours[ds] || 0) + (parseFloat(e.hours) || 0);
+    });
+  return Array.from(rows.values());
+}
+
+function repOvertimeRows(worker, days) {
+  const set = new Set(days);
+  return overtimeRequests.filter(o => o.status === 'approved' && String(o.worker || '').trim() === worker && set.has(normaliseDate(o.date)))
+    .sort((a, b) => normaliseDate(a.date).localeCompare(normaliseDate(b.date)) || String(a.timeRange || '').localeCompare(String(b.timeRange || '')))
+    .map(o => {
+      const j = jobs.find(x => String(x.id) === String(o.jobId)) || recurringJobs.find(x => String(x.id) === String(o.jobId));
+      let t15 = 0, t20 = 0; const other = {};
+      getOTSegments(o).forEach(seg => {
+        const h = otSegDuration(seg), rate = parseFloat(seg.rate);
+        if (!h) return;
+        if (rate === 1.5) t15 += h; else if (rate === 2) t20 += h; else if (rate > 0) other[rate] = (other[rate] || 0) + h;
+      });
+      const extra = Object.keys(other).map(r => r + 'x').join(', ');
+      return { property: o.property || (j && j.property) || '', date: normaliseDate(o.date), jobId: o.jobId || '', close: repClose(o.jobId),
+        desc: o.description || (j && j.description) || '', type: otCategory(o) + (extra ? ' (' + extra + ')' : ''), hrs: parseFloat(o.hours) || 0, t15, t20 };
+    });
+}
+
+async function generateMonthlyReport() {
+  const month = (document.getElementById('rep-month') || {}).value;
+  const btn = document.getElementById('rep-go'), note = document.getElementById('rep-note');
+  if (!month) { alert('Pick a month'); return; }
+  if (btn.disabled) return;
+  btn.disabled = true; btn.textContent = 'Building…'; note.textContent = '';
+  try {
+    const weeks = reportWeeks(month);
+    const from = localDateStr(weeks[0]);
+    if (historyNeeded(from, false)) { note.textContent = 'Loading older entries…'; await reportLoadEntries(from); }
+    if (historyNeeded(from, false)) throw new Error('Could not load the older entries. Try again in a minute.');
+    const JsPDF = await loadJsPDF();
+    const doc = new JsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+    const names = new Set();
+    const wkDays = weeks.map(w => [0, 1, 2, 3, 4, 5, 6].map(i => localDateStr(addDaysLocal(w, i))));
+    const allDays = new Set(wkDays.flat());
+    entries.forEach(e => { if (allDays.has(normaliseDate(e.date))) names.add(String(e.worker || '').trim()); });
+    overtimeRequests.forEach(o => { if (o.status === 'approved' && allDays.has(normaliseDate(o.date))) names.add(String(o.worker || '').trim()); });
+    const ordered = Array.from(names).filter(Boolean).sort((a, b) => a.localeCompare(b));
+    let pages = 0;
+    const newPage = () => { if (pages++) doc.addPage(); };
+    ordered.forEach(worker => {
+      wkDays.forEach(days => {
+        const rows = repTimesheetRows(worker, days);
+        if (rows.length) repDrawTimesheet(doc, newPage, worker, days, rows);
+      });
+      wkDays.forEach(days => {
+        const rows = repOvertimeRows(worker, days);
+        if (rows.length) repDrawOvertime(doc, newPage, worker, days, rows);
+      });
+    });
+    if (!pages) { note.textContent = 'No entries or approved overtime for that month.'; return; }
+    const [y, mo] = month.split('-');
+    doc.save('Timesheets ' + ['January','February','March','April','May','June','July','August','September','October','November','December'][+mo - 1] + ' ' + y + '.pdf');
+    note.textContent = pages + ' page' + (pages === 1 ? '' : 's') + ' for ' + ordered.length + ' worker' + (ordered.length === 1 ? '' : 's') + ', weeks ending ' + repDate(wkDays[0][6]) + ' to ' + repDate(wkDays[wkDays.length - 1][6]) + '.';
+  } catch (err) {
+    note.textContent = '';
+    alert(err.message || err);
+  } finally {
+    btn.disabled = false; btn.textContent = 'Download PDF';
+  }
+}
+
+// Shared drawing helpers (A4 landscape, mm)
+function repFit(doc, text, w) {
+  text = String(text || '');
+  if (doc.getTextWidth(text) <= w) return text;
+  while (text.length && doc.getTextWidth(text + '…') > w) text = text.slice(0, -1);
+  return text + '…';
+}
+function repHeader(doc, title, worker, weekEnd, page, of) {
+  const L = 10, R = 287;
+  doc.setDrawColor(0); doc.setLineWidth(0.5); doc.setTextColor(0);
+  doc.rect(L, 10, R - L, 12);
+  doc.setFont('helvetica', 'bold'); doc.setFontSize(17); doc.text(title, L + 2, 18.5);
+  doc.setFontSize(14); doc.text('COMPANY:', 160, 18.5, { align: 'right' });
+  doc.text(REPORT_COMPANY, R - 3, 18.5, { align: 'right' });
+  doc.setLineWidth(0.3);
+  doc.rect(L, 22, R - L, 16);
+  doc.setFont('helvetica', 'normal'); doc.setFontSize(10);
+  doc.text('NAME:  ' + worker, L + 2, 28);
+  doc.text('WEEK ENDING SUNDAY:', L + 2, 35); doc.text(repDate(weekEnd), L + 48, 35);
+  if (of > 1) { doc.setFontSize(8); doc.text('Page ' + page + ' of ' + of, R - 2, 35, { align: 'right' }); }
+}
+function repTableHead(doc, cols, y, h) {
+  let x = 10;
+  doc.setFont('helvetica', 'bold'); doc.setFontSize(8.5);
+  cols.forEach(c => {
+    doc.rect(x, y, c.w, h);
+    const lines = c.head.split('\n');
+    const top = y + h - 2 - (lines.length - 1) * 3.4;
+    lines.forEach((t, i) => doc.text(t, c.align === 'left' ? x + 1.5 : x + c.w / 2, top + i * 3.4, { align: c.align === 'left' ? 'left' : 'center' }));
+    x += c.w;
+  });
+}
+function repRow(doc, cols, y, h, vals, bold) {
+  let x = 10;
+  doc.setFont('helvetica', bold ? 'bold' : 'normal'); doc.setFontSize(8.5);
+  cols.forEach((c, i) => {
+    doc.rect(x, y, c.w, h);
+    const v = vals[i] == null ? '' : String(vals[i]);
+    if (v) {
+      const t = repFit(doc, v, c.w - 3);
+      if (c.align === 'left') doc.text(t, x + 1.5, y + h - 1.8);
+      else doc.text(t, x + c.w / 2, y + h - 1.8, { align: 'center' });
+    }
+    x += c.w;
+  });
+}
+function repFooter(doc, y, worker, wc, ot) {
+  const L = 10, R = 287, mid = 148.5, { sub, appr } = repSignoff(worker, wc);
+  doc.setLineWidth(0.3);
+  doc.rect(L, y, mid - L, 21); doc.rect(mid, y, R - mid, 21);
+  doc.setFont('helvetica', 'normal'); doc.setFontSize(10);
+  doc.text('EMPLOYEE SIGNATURE', L + 2, y + 5.5);
+  doc.text(ot ? 'HEADS OF DEPT APPROVAL' : 'DEPT HEAD APPROVAL', mid + 2, y + 5.5);
+  doc.line(L, y + 7.5, R, y + 7.5);
+  doc.text('SUBMITTED BY:', L + 2, y + 13); doc.text('DATE:', L + 2, y + 19);
+  doc.text('APPROVED BY:', mid + 2, y + 13); doc.text('DATE:', mid + 2, y + 19);
+  doc.setFont('helvetica', 'bold');
+  doc.text(sub.by, L + 32, y + 13); doc.text(sub.date, L + 32, y + 19);
+  doc.text(appr.by, mid + 30, y + 13); doc.text(appr.date, mid + 30, y + 19);
+}
+
+function repDrawTimesheet(doc, newPage, worker, days, rows) {
+  const weekend = rows.some(r => r.hours[days[5]] || r.hours[days[6]]);
+  const dayIdx = weekend ? [0, 1, 2, 3, 4, 5, 6] : [0, 1, 2, 3, 4];
+  const dayHead = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
+  const dw = weekend ? 9 : 10;
+  const fixed = 44 + 22 + 16 + dayIdx.length * dw + 15;
+  const cols = [{ head: 'PROPERTY/CAR', w: 44, align: 'left' }, { head: 'JOB\nNUMBER', w: 22 }, { head: 'CLOSE\nJOB\nY/N', w: 16 },
+    { head: 'WORK DESCRIPTION', w: 277 - fixed, align: 'left' }].concat(dayIdx.map(i => ({ head: dayHead[i], w: dw })), [{ head: 'TOTAL', w: 15 }]);
+  const RH = 5.6, perPage = 23;
+  const pagesN = Math.max(1, Math.ceil(rows.length / perPage));
+  for (let p = 0; p < pagesN; p++) {
+    newPage();
+    repHeader(doc, 'TIMESHEET', worker, days[6], p + 1, pagesN);
+    repTableHead(doc, cols, 38, 12);
+    let y = 50;
+    const slice = rows.slice(p * perPage, (p + 1) * perPage);
+    for (let i = 0; i < perPage; i++) {
+      const r = slice[i];
+      const vals = r ? [r.property, r.jobId, r.close, r.desc].concat(dayIdx.map(d => repHrs(r.hours[days[d]])), [repHrs(Object.values(r.hours).reduce((t, h) => t + h, 0))]) : [];
+      repRow(doc, cols, y, RH, vals);
+      y += RH;
+    }
+    if (p === pagesN - 1) {
+      const tot = dayIdx.map(d => rows.reduce((t, r) => t + (r.hours[days[d]] || 0), 0));
+      const lead = cols.slice(0, 4).reduce((t, c) => t + c.w, 0);
+      const tcols = [{ w: lead }].concat(cols.slice(4));
+      repRow(doc, tcols, y, 6.5, [''].concat(tot.map(t => repHrs(t) || '0'), [repHrs(tot.reduce((a, b) => a + b, 0)) || '0']), true);
+      doc.setFont('helvetica', 'normal'); doc.setFontSize(10); doc.text('TOTAL HOURS WORKED', 10 + lead / 2 + 40, y + 4.8, { align: 'center' });
+    } else {
+      doc.setFont('helvetica', 'italic'); doc.setFontSize(9); doc.text('Continued on page ' + (p + 2), 148.5, y + 4.8, { align: 'center' });
+    }
+    repFooter(doc, y + 9, worker, days[0], false);
+  }
+}
+
+function repDrawOvertime(doc, newPage, worker, days, rows) {
+  const cols = [{ head: 'PROPERTY/CAR', w: 40, align: 'left' }, { head: 'DATE', w: 20 }, { head: 'REQ NO.', w: 22 }, { head: 'JOB\nCOMPLETE\nY/N', w: 18 },
+    { head: 'DETAILS/REASON FOR OVERTIME', w: 91, align: 'left' }, { head: 'OT TYPE', w: 44, align: 'left' }, { head: 'HRS', w: 14 }, { head: 'T\u00BD', w: 14 }, { head: 'T2', w: 14 }];
+  const RH = 5.6, perPage = 23;
+  const pagesN = Math.max(1, Math.ceil(rows.length / perPage));
+  for (let p = 0; p < pagesN; p++) {
+    newPage();
+    repHeader(doc, 'OVERTIME TIMESHEET', worker, days[6], p + 1, pagesN);
+    repTableHead(doc, cols, 38, 12);
+    let y = 50;
+    const slice = rows.slice(p * perPage, (p + 1) * perPage);
+    for (let i = 0; i < perPage; i++) {
+      const r = slice[i];
+      repRow(doc, cols, y, RH, r ? [r.property, repDate(r.date), r.jobId, r.close, r.desc, r.type, repHrs(r.hrs), repHrs(r.t15), repHrs(r.t20)] : []);
+      y += RH;
+    }
+    if (p === pagesN - 1) {
+      const lead = cols.slice(0, 6).reduce((t, c) => t + c.w, 0);
+      const sum = k => rows.reduce((t, r) => t + (r[k] || 0), 0);
+      repRow(doc, [{ w: lead }].concat(cols.slice(6)), y, 6.5, ['', repHrs(sum('hrs')) || '0', repHrs(sum('t15')) || '0', repHrs(sum('t20')) || '0'], true);
+      doc.setFont('helvetica', 'normal'); doc.setFontSize(10); doc.text('TOTAL HOURS WORKED', 10 + lead / 2, y + 4.8, { align: 'center' });
+    } else {
+      doc.setFont('helvetica', 'italic'); doc.setFontSize(9); doc.text('Continued on page ' + (p + 2), 148.5, y + 4.8, { align: 'center' });
+    }
+    repFooter(doc, y + 9, worker, days[0], true);
+  }
 }
 
 // ── Admin: view a worker's screen (read-only) ────────────────────
