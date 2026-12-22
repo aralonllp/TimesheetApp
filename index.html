@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<!-- BUILD MARKER: NB-231 (Office raised tag; absence statuses fill the day; holiday hours left out of schedule totals; materials on close held back) -->
+<!-- BUILD MARKER: NB-233 (Photos paperclip on My Week and office schedule; holiday hours out of schedule totals; materials on close held back) -->
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Timesheet App</title>
@@ -511,6 +511,12 @@ label.sched-with-check { display: inline-flex; align-items: center; gap: 8px; ma
 .wk-table td.wk-actions { text-align: right; white-space: nowrap; }
 .wk-table td.wk-actions .btn + .btn { margin-left: 6px; }
 .wk-table td.wk-actions .btn-close-job { color: #1e6b34; border-color: #a9d8b8; }
+.photo-clip { display: inline-flex; align-items: center; gap: 3px; margin-left: 6px; padding: 3px 8px; min-height: 26px; border: 1px solid var(--color-border-secondary); border-radius: 14px; background: var(--color-background-primary); color: var(--color-text-primary); font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; vertical-align: middle; }
+.photo-clip:hover { background: var(--color-background-secondary); }
+.photo-clip svg { width: 14px; height: 14px; }
+.sv-top .photo-clip { margin: 0 6px 0 auto; padding: 1px 7px; min-height: 22px; font-size: 11px; }
+.sv-top .photo-clip + .wk-logged-pill, .sv-top .photo-clip + .sv-nolog { margin-left: 0; }
+.photo-clip.photo-clip-none { color: var(--color-text-secondary); }
 .wk-table .wk-logged-pill { display: inline-block; padding: 2px 8px; border-radius: 20px; background: var(--color-background-success); color: var(--color-text-success); font-weight: 700; }
 .wk-table tr.wk-total > td { background: var(--color-background-secondary); padding: 6px 10px; font-size: 12px; }
 .wk-table .wk-total-label { text-align: right; font-weight: 600; color: var(--color-text-secondary); }
@@ -1256,6 +1262,15 @@ body.ss-lifting { padding-bottom: 75vh; }
         </div>
       </div>
 
+      <div id="sched-photos-modal" class="sched-modal" style="display:none;z-index:150;" onmousedown="if(event.target===this)closeSchedPhotos()">
+        <div class="card sched-modal-box">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+            <div><p class="section-heading" id="sched-photos-title">Photos</p><p class="text-muted" id="sched-photos-sub" style="font-size:12px;margin-top:2px;"></p></div>
+            <button class="btn btn-sm" onclick="closeSchedPhotos()">Close</button>
+          </div>
+          <div id="sched-photos-body" style="margin-top:10px;"></div>
+        </div>
+      </div>
       <div id="sched-modal" class="sched-modal" style="display:none;" onmousedown="if(event.target===this)closeSchedModal()">
         <div class="card sched-modal-box">
           <p class="section-heading" id="sched-modal-title">Add to schedule</p>
@@ -9672,7 +9687,7 @@ function svJobCard(it, ds, worker, dayHrs, jobTotals, clickAttr, weekDone) {
   const state = it._awaitWO ? '<span class="sv-state awaiting"><span class="wo-ob-spin"></span>Creating WO…</span>' : done ? '<span class="sv-state done">✓ Completed</span>' : awaiting ? '<span class="sv-state awaiting">Awaiting sign-off</span>' : unclosed ? '<span class="sv-state unclosed" title="This worker has completed their hours for the week but this WO is still open">Not closed</span>' : rDone ? '<span class="sv-state rdone" title="This worker has completed their hours for the week">Week done</span>' : '';
   const sub = `${sj && sj.property ? `<span>${escWO(it.jobId)}</span>` : ''}${sj && sj.recurring ? '<span class="rj-tag">Recurring</span>' : ''}${j && j.priority ? `<span class="prio prio-${escWO(j.priority)}">${escWO(j.priority)}</span>` : ''}${state}`;
   return `<div class="sched-item sv-card${it._pending ? ' sched-pending' : ''}${overCls}${done ? ' sv-done' : awaiting ? ' sv-awaiting' : unclosed ? ' sv-unclosed' : rDone ? ' sv-rdone' : ''}"${clickAttr || ''}>
-    <div class="sv-top"><span class="sv-prop">${escWO(main)}</span>${logged ? `<span class="wk-logged-pill">${fmtHrs(logged)}h</span>` : '<span class="sv-nolog">—</span>'}</div>
+    <div class="sv-top"><span class="sv-prop">${escWO(main)}</span>${sj && sj.recurring ? '' : schedPhotoClipHtml(it.jobId)}${logged ? `<span class="wk-logged-pill">${fmtHrs(logged)}h</span>` : '<span class="sv-nolog">—</span>'}</div>
     ${sub ? `<div class="wk-sub">${sub}</div>` : ''}
     ${sj && sj.description ? `<div class="sv-desc" title="${escWO(sj.description)}">${escWO(sj.description)}</div>` : ''}
     ${schedMeetFlagHtml(it)}${it.note ? `<div class="sched-note">${escWO(it.note)}</div>` : ''}${jobLine}
@@ -9686,7 +9701,7 @@ function svRaisedCard(r, attrs, weekDone) {
   const main = r.absence ? r.absence : (r.property || r.jobId);
   const sub = r.absence ? '' : `${r.property ? `<span>${escWO(r.jobId)}</span>` : ''}${sj && sj.recurring ? '<span class="rj-tag">Recurring</span>' : ''}${sj && sj.priority ? `<span class="prio prio-${escWO(sj.priority)}">${escWO(sj.priority)}</span>` : ''}`;
   return `<div class="sched-item sv-card sched-raised${unclosed ? ' sv-unclosed' : rDone ? ' sv-rdone' : ''}"${attrs || ' title="Logged by the worker but not on the schedule"'}>
-    <div class="sv-top"><span class="sv-prop">${escWO(main)}</span><span class="wk-logged-pill">${fmtHrs(r.hours)}h</span></div>
+    <div class="sv-top"><span class="sv-prop">${escWO(main)}</span>${r.absence || (sj && sj.recurring) ? '' : schedPhotoClipHtml(r.jobId)}<span class="wk-logged-pill">${fmtHrs(r.hours)}h</span></div>
     <div class="wk-sub">${sub}<span class="raised-tag">Off-Schedule Work</span>${unclosed ? '<span class="sv-state unclosed" title="This worker has completed their hours for the week but this WO is still open">Not closed</span>' : ''}</div>
     ${sj && sj.description ? `<div class="sv-desc" title="${escWO(sj.description)}">${escWO(sj.description)}</div>` : ''}
   </div>`;
@@ -10525,7 +10540,7 @@ function renderWorkerWeek() {
         const logged = dayEntries.filter(e => String(e.jobId) === String(it.jobId)).reduce((t, e) => t + (parseFloat(e.hours) || 0), 0);
         cells = `
           <td>
-            <div class="wk-prop">${sj && sj.property ? escWO(sj.property) : escWO(it.jobId)}</div>
+            <div class="wk-prop">${sj && sj.property ? escWO(sj.property) : escWO(it.jobId)}${photoClipHtml(it.jobId)}</div>
             <div class="wk-sub">${sj && sj.property ? `<span>${escWO(it.jobId)}</span>` : ''}${sj && sj.recurring ? '<span class="rj-tag">Recurring</span>' : ''}${j && j.priority ? `<span class="prio prio-${escWO(j.priority)}">${escWO(j.priority)}</span>` : ''}${j && !j.open ? '<span class="done-tag">Job Completed</span>' : ''}</div>
           </td>
           <td class="wk-desc">${sj ? escWO(sj.description || '') : ''}</td>
@@ -10542,7 +10557,7 @@ function renderWorkerWeek() {
       const main = r.absence ? escWO(r.absence) : escWO(r.property || r.jobId);
       const sub = r.absence ? '' : `${r.property ? `<span>${escWO(r.jobId)}</span>` : ''}${sj && sj.recurring ? '<span class="rj-tag">Recurring</span>' : ''}${sj && sj.priority ? `<span class="prio prio-${escWO(sj.priority)}">${escWO(sj.priority)}</span>` : ''}`;
       rows += `<tr class="day-row wk-raised${first ? ' wk-day-start' : ''}${rowCls}">${first ? dayCell : ''}
-          <td><div class="wk-prop">${main}</div><div class="wk-sub">${sub}<span class="raised-tag">Off-Schedule Work</span></div></td>
+          <td><div class="wk-prop">${main}${r.absence ? '' : photoClipHtml(r.jobId)}</div><div class="wk-sub">${sub}<span class="raised-tag">Off-Schedule Work</span></div></td>
           <td class="wk-desc">${sj ? escWO(sj.description || '') : ''}</td>
           <td class="wk-note"></td>
           <td class="wk-logged"><span class="wk-logged-pill">${fmtHrs(r.hours)}h</span></td>
@@ -10803,7 +10818,7 @@ function setPhotoCountsFromData(data) {
     const c = photoCache[k];
     if (!c || c.loading || !c.photos || photoUploading || c.photos.some(p => p._deleting)) return;
     if (c.photos.length === (photoCounts[k] || 0)) return;
-    if (openPhotoPanels.has('o|' + k) || openPhotoPanels.has('w|' + k)) loadJobPhotos(k, true);
+    if (openPhotoPanels.has('o|' + k) || openPhotoPanels.has('w|' + k) || openPhotoPanels.has('s|' + k)) loadJobPhotos(k, true);
     else delete photoCache[k];
   });
   Object.keys(photoCounts).forEach(refreshPhotoButton);
@@ -10827,11 +10842,11 @@ function photoButtonHtml(ctx, j) {
 }
 
 function refreshPhotoButton(id) {
-  ['o', 'w'].forEach(ctx => { const b = document.getElementById(photoPanelId(ctx, id) + '-btn'); if (b) b.textContent = photoBtnLabel(id); });
+  ['o', 'w', 's'].forEach(ctx => { const b = document.getElementById(photoPanelId(ctx, id) + '-btn'); if (b) b.textContent = photoBtnLabel(id); });
 }
 
 function renderPhotoPanelsFor(id) {
-  ['o', 'w'].forEach(ctx => {
+  ['o', 'w', 's'].forEach(ctx => {
     if (!openPhotoPanels.has(ctx + '|' + id)) return;
     const el = document.getElementById(photoPanelId(ctx, id));
     if (el) el.innerHTML = renderPhotosPanel(ctx, id);
@@ -11021,6 +11036,64 @@ async function deleteJobPhotoUI(jobId, photoId) {
 
 // ── Full-size viewer ──
 let photoViewer = null;   // { jobId, index }
+// Paperclip on My Week: opens the photos on that WO number straight in the viewer
+const CLIP_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>';
+function photoClipHtml(jobId) {
+  const n = jobPhotoCount(jobId);
+  if (!n) return '';
+  return `<button class="photo-clip" title="View ${n} photo${n === 1 ? '' : 's'}" aria-label="View photos" onclick="viewJobPhotosQuick('${escWO(String(jobId))}')">${CLIP_SVG}${n}</button>`;
+}
+// Office schedule: paperclip on each WO card opens its photos to view or add (stored on the WO)
+let schedPhotosId = '';
+function schedPhotoClipHtml(jobId) {
+  const n = jobPhotoCount(jobId);
+  return `<button class="photo-clip${n ? '' : ' photo-clip-none'}" title="${n ? 'View or add photos (' + n + ')' : 'Add photos'}" aria-label="Photos" onclick="event.stopPropagation();openSchedPhotos('${escWO(String(jobId))}')">${CLIP_SVG}${n || ''}</button>`;
+}
+function openSchedPhotos(jobId) {
+  const id = String(jobId);
+  if (schedPhotosId && schedPhotosId !== id) closeSchedPhotos(true);
+  schedPhotosId = id;
+  const j = jobs.find(x => String(x.id) === id);
+  document.getElementById('sched-photos-title').textContent = 'Photos · ' + id;
+  document.getElementById('sched-photos-sub').textContent = j ? [j.property ? propLabel(j.property, 60) : '', j.description || ''].filter(Boolean).join(' · ') : '';
+  openPhotoPanels.add('s|' + id);
+  document.getElementById('sched-photos-body').innerHTML = `<div class="job-photos" id="${photoPanelId('s', id)}">${renderPhotosPanel('s', id)}</div>`;
+  document.getElementById('sched-photos-modal').style.display = 'flex';
+  loadJobPhotos(id, true);
+}
+function closeSchedPhotos(keep) {
+  const id = schedPhotosId;
+  if (!id) return;
+  if (photoUploading && !confirm('Photos are still uploading. Close anyway? They will keep uploading in the background.')) return;
+  openPhotoPanels.delete('s|' + id);
+  delete photoPending['s|' + id];
+  schedPhotosId = '';
+  document.getElementById('sched-photos-modal').style.display = 'none';
+  document.getElementById('sched-photos-body').innerHTML = '';
+  if (!keep && document.getElementById('sched-grid')) renderScheduleGrid();
+}
+
+async function viewJobPhotosQuick(jobId) {
+  const id = String(jobId);
+  photoViewer = null;
+  const v = document.getElementById('photo-viewer');
+  document.getElementById('pv-count').textContent = id;
+  document.getElementById('pv-meta').textContent = 'Loading photos…';
+  document.getElementById('pv-img').src = '';
+  const cap = document.getElementById('pv-caption');
+  cap.value = ''; cap.readOnly = true; cap.placeholder = '';
+  document.getElementById('pv-cap-save').style.display = 'none';
+  document.getElementById('pv-prev').disabled = true;
+  document.getElementById('pv-next').disabled = true;
+  v.style.display = 'flex';
+  await loadJobPhotos(id, true);
+  if (v.style.display === 'none' || photoViewer) return;
+  const c = photoCache[id];
+  if (!c || !c.photos) { document.getElementById('pv-meta').textContent = (c && c.error) || 'Could not load the photos'; return; }
+  if (!c.photos.length) { document.getElementById('pv-meta').textContent = 'No photos on ' + id + ' yet.'; return; }
+  openPhotoViewer(id, c.photos[0].id);
+}
+
 async function openPhotoViewer(jobId, photoId) {
   const c = photoCache[jobId];
   if (!c || !c.photos) return;
