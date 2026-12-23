@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<!-- BUILD MARKER: NB-236 (Time Entries CSV Cost Code; Monthly Reports PDF; photos paperclips; materials on close held back) -->
+<!-- BUILD MARKER: NB-237 (Absence type cost codes on the CSV; Time Entries CSV Cost Code; Monthly Reports PDF; materials on close held back) -->
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Timesheet App</title>
@@ -1501,6 +1501,10 @@ body.ss-lifting { padding-bottom: 75vh; }
           <div>
             <label style="margin-top:0;">Name</label>
             <input type="text" id="new-absence-type-name" placeholder="e.g. Training Day">
+          </div>
+          <div>
+            <label>Cost code</label>
+            <select id="new-absence-type-code"></select>
           </div>
           <div class="form-footer">
             <button class="btn btn-primary" onclick="addAbsenceType()">Add type</button>
@@ -6587,6 +6591,10 @@ async function deleteEntry(id, isOffice) {
 function renderAbsenceTypesList() {
   const el = document.getElementById('absence-types-list');
   if (!el) return;
+  const opts = cur => '<option value="">No cost code</option>' + woCostCodes.concat(cur && !woCostCodes.some(c => c.code === cur) ? [{ code: cur }] : [])
+    .map(c => `<option value="${escWO(c.code)}"${c.code === cur ? ' selected' : ''}>${escWO(c.code)}${c.description ? ' – ' + escWO(c.description) : ''}</option>`).join('');
+  const addSel = document.getElementById('new-absence-type-code');
+  if (addSel) { const keep = addSel.value; addSel.innerHTML = opts(''); addSel.value = keep; }
   if (!absenceTypes.length) { el.innerHTML = '<p class="text-muted">No absence types yet.</p>'; return; }
   el.innerHTML = absenceTypes.map(a => {
     const active = a.active !== false && a.active !== 'FALSE';
@@ -6596,6 +6604,7 @@ function renderAbsenceTypesList() {
         <span style="font-size:13px;font-weight:500;">${a.id}</span>
         <span class="badge ${active ? 'badge-open' : 'badge-done'}" style="margin-left:8px;">${active ? 'Active' : 'Inactive'}</span>
       </div>
+      <select style="max-width:320px;" onchange="setAbsenceTypeCode('${escWO(a.id)}', this.value)">${opts(String(a.costCode || ''))}</select>
       <button class="btn btn-sm" onclick="toggleAbsenceType('${a.id}', ${active})">${active ? 'Deactivate' : 'Reactivate'}</button>
     </div>`;
   }).join('');
@@ -6606,13 +6615,14 @@ async function addAbsenceType() {
   if (!name) { alert('Please enter a name.'); return; }
   const id = name.toUpperCase().replace(/\s+/g, '_');
   if (absenceTypes.find(a => a.id === id)) { alert('An absence type with that name already exists.'); return; }
-  const absType = { id, name, active: true };
+  const absType = { id, name, active: true, costCode: document.getElementById('new-absence-type-code').value };
   absenceTypes.push(absType);
   localStorage.setItem('absenceTypes', JSON.stringify(absenceTypes));
   document.getElementById('new-absence-type-name').value = '';
+  document.getElementById('new-absence-type-code').value = '';
   renderAbsenceTypesList();
   populateJobDropdown();
-  const { synced } = await queueOrSend('saveAbsenceType', { absenceType: absType });
+  const { synced } = await queueOrSend('saveAbsenceType', { absenceType: absType, performedBy: officeUserName() });
   if (synced) setSyncStatus('office', 'synced', 'Absence type saved');
 }
 
@@ -6623,8 +6633,17 @@ async function toggleAbsenceType(id, currentlyActive) {
   localStorage.setItem('absenceTypes', JSON.stringify(absenceTypes));
   renderAbsenceTypesList();
   populateJobDropdown();
-  const { synced } = await queueOrSend('saveAbsenceType', { absenceType: a });
+  const { synced } = await queueOrSend('saveAbsenceType', { absenceType: a, performedBy: officeUserName() });
   if (synced) setSyncStatus('office', 'synced', 'Absence type updated');
+}
+
+async function setAbsenceTypeCode(id, code) {
+  const a = absenceTypes.find(a => a.id === id);
+  if (!a) return;
+  a.costCode = code;
+  localStorage.setItem('absenceTypes', JSON.stringify(absenceTypes));
+  const { synced } = await queueOrSend('saveAbsenceType', { absenceType: a, performedBy: officeUserName() });
+  if (synced) setSyncStatus('office', 'synced', id + ' cost code ' + (code ? 'set to ' + code : 'removed'));
 }
 
 // ── Overtime rates (LLP) ─────────────────────────────────────────
@@ -8456,7 +8475,7 @@ async function exportCSV() {
       job ? (job.assignedTo || '') : '',
       entryRealAmendments(e).length ? 'Yes' : 'No', entryRealAmendments(e).length,
       last ? last.by : '', last ? last.at : '', last ? last.note : '',
-      job ? (job.costCode || '') : ''
+      job ? (job.costCode || '') : ((absenceTypes.find(a => String(a.id) === String(e.jobId)) || {}).costCode || '')
     ];
     const toCsvRow = fields => fields.map(v => '"' + String(v).replace(/"/g, '""') + '"').join(',');
 
