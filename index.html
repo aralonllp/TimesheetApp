@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<!-- BUILD MARKER: NB-234 (Monthly Reports PDF; photos paperclips; materials on close held back) -->
+<!-- BUILD MARKER: NB-236 (Time Entries CSV Cost Code; Monthly Reports PDF; photos paperclips; materials on close held back) -->
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Timesheet App</title>
@@ -8435,7 +8435,7 @@ async function exportCSV() {
     return true;
   });
 
-  const headers = ['Worker', 'Job ID', 'Property', 'Description', 'Date', 'Hours', 'Is Overtime', 'Overtime Start', 'Overtime End', 'Rate Time Range', 'Rate', 'Comments', 'Reported Date', 'Assigned To', 'Amended', 'Amendment Count', 'Last Amended By', 'Last Amended At', 'Last Reason'];
+  const headers = ['Worker', 'Job ID', 'Property', 'Description', 'Date', 'Hours', 'Is Overtime', 'Overtime Start', 'Overtime End', 'Rate Time Range', 'Rate', 'Comments', 'Reported Date', 'Assigned To', 'Amended', 'Amendment Count', 'Last Amended By', 'Last Amended At', 'Last Reason', 'Cost Code'];
   const rows = filtered.flatMap(e => {
     const job = jobs.find(j => j.id === e.jobId) || recurringJobs.find(j => j.id === e.jobId);
     const isRJ = recurringJobs.some(j => j.id === e.jobId);
@@ -8455,7 +8455,8 @@ async function exportCSV() {
       job ? (job.reportedDate || '') : '',
       job ? (job.assignedTo || '') : '',
       entryRealAmendments(e).length ? 'Yes' : 'No', entryRealAmendments(e).length,
-      last ? last.by : '', last ? last.at : '', last ? last.note : ''
+      last ? last.by : '', last ? last.at : '', last ? last.note : '',
+      job ? (job.costCode || '') : ''
     ];
     const toCsvRow = fields => fields.map(v => '"' + String(v).replace(/"/g, '""') + '"').join(',');
 
